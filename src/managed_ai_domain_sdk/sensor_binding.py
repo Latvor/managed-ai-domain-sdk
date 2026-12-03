@@ -21,6 +21,7 @@ from .types import (
     SENSOR_BINDING_SCHEMA,
     SENSOR_REGISTRY_FORMAT,
     CalibratedScoutSpec,
+    DomainSdkError,
     require,
     seal_document,
     strict_json_loads,
@@ -221,19 +222,30 @@ def invoke_profiling_sensor_discovery(
     """Delegate to `profiling.py sensor-discovery <op>` with CREATE_NO_WINDOW and strict JSON."""
     allowed = (*REQUIRED_PROFILING_OPS, "self-check")
     require(operation in allowed, f"unsupported sensor-discovery operation {operation!r}")
+    label = f"profiling sensor-discovery {operation}"
     cli = profiling_cli or locate_profiling_cli()
-    require(cli is not None and cli.is_file(), "profiling.py CLI not found; set PROFILING_CLI")
+    require(cli is not None and cli.is_file(), f"{label}: profiling.py not found; set PROFILING_CLI")
     assert cli is not None
-    proc = subprocess.run(
-        [sys.executable, "-B", str(cli), "sensor-discovery", operation, *extra_args],
-        capture_output=True,
-        text=True,
-        check=False,
-        creationflags=CREATE_NO_WINDOW,
-    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", str(cli), "sensor-discovery", operation, *extra_args],
+            capture_output=True,
+            check=False,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    except OSError as exc:
+        raise DomainSdkError(f"{label}: could not run probe ({exc})") from exc
     require(
         proc.returncode == 0,
-        f"profiling.py sensor-discovery {operation} failed "
-        f"(exit {proc.returncode}): {proc.stderr.strip()}",
+        f"{label}: probe failed (exit {proc.returncode}): "
+        f"{proc.stderr.decode('utf-8', errors='replace').strip()}",
     )
-    return strict_json_loads(proc.stdout, label=f"sensor-discovery {operation}")
+    require(bool(proc.stdout.strip()), f"{label}: empty probe output")
+    try:
+        result = strict_json_loads(proc.stdout)
+    except DomainSdkError as exc:
+        raise DomainSdkError(f"{label}: invalid probe output ({exc})") from exc
+    require(bool(result), f"{label}: empty probe output")
+    if operation == "self-check":
+        require(result.get("all_passed") is True, f"{label}: probe failed self-check")
+    return result

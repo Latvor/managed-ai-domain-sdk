@@ -352,3 +352,99 @@ def test_empty_byte_span_never_reports_ingestion_done_even_when_cached() -> None
     assert plan["delta_chunks"] == 1
     assert plan["meters"]["ingestion_done"] is False
     assert plan["incomplete_reason"] == "empty_byte_span"
+    assert plan["meters"]["anchors_pct"] == 0.0
+    assert plan["meters"]["attestations_fresh_pct"] == 0.0
+    assert plan["totals"]["empty_span_chunks"] == 1
+
+
+def _probe_evidence(**overrides: object) -> dict[str, object]:
+    return {
+        "status": "succeeded",
+        "sensor_id": "target-size",
+        "sensor_layer": "rendered_geometry",
+        "predicate_owner": "surface-contract",
+        "scope_ref": "fixture-roster@1",
+        "evidence_ref": "fixture-run@2",
+        "eligible": 2,
+        "inspected": 2,
+        "not_applicable": 1,
+        "violation_count": 0,
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize(
+    ("evidence", "reason", "coverage_pct", "unknown"),
+    [
+        ({}, "missing_probe_evidence", 0.0, None),
+        (_probe_evidence(eligible=0, inspected=0), "no_probe_subjects", 0.0, 0),
+        (_probe_evidence(inspected=0), "incomplete_probe_coverage", 0.0, 2),
+        (_probe_evidence(inspected=1), "incomplete_probe_coverage", 50.0, 1),
+        (
+            _probe_evidence(status="failed", violation_count=None),
+            "probe_failed",
+            0.0,
+            2,
+        ),
+        (
+            _probe_evidence(status="not_run", inspected=0, violation_count=None),
+            "probe_not_run",
+            0.0,
+            2,
+        ),
+        (_probe_evidence(violation_count=1), "probe_violations", 100.0, 0),
+        (_probe_evidence(), None, 100.0, 0),
+    ],
+)
+def test_cached_coverage_requires_qualified_probe_when_supplied(
+    evidence: dict[str, object], reason: str | None, coverage_pct: float, unknown: int | None,
+) -> None:
+    target = CoverageTarget("surface", "layout", "generic")
+    cached = {AttestationKey("surface", 0, sha256_text("layout"), "", "v1", "pol1").digest()}
+    plan = plan_incremental_coverage(
+        [target],
+        cached,
+        sensor_version="v1",
+        policy_context_sha="pol1",
+        domain="generic",
+        scout=_calibrated_scout(),
+        probe_evidence=evidence,
+    )
+    assert plan["sensor_layer"] == "sdk_coverage"
+    assert plan["delta_chunks"] == 0
+    assert plan["meters"]["ingestion_done"] is (reason is None)
+    assert plan.get("incomplete_reason") == reason
+    probe = plan["probe_evidence"]
+    assert probe["coverage_pct"] == coverage_pct
+    assert probe.get("coverage_unknown") == unknown
+    if evidence:
+        assert probe["sensor_layer"] == "rendered_geometry"
+        assert probe["predicate_owner"] == "surface-contract"
+        assert probe["scope_ref"] == "fixture-roster@1"
+        assert probe["not_applicable"] == 1
+        if coverage_pct == 0.0:
+            assert probe["violation_count"] is None
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"sensor_layer": ""}, "sensor_layer"),
+        ({"evidence_ref": ""}, "evidence_ref"),
+        ({"inspected": 3}, "exceeds eligible"),
+        ({"eligible": True}, "non-negative integers"),
+        ({"status": "failed"}, "cannot report a violation_count"),
+    ],
+)
+def test_invalid_probe_evidence_is_rejected(overrides: dict[str, object], message: str) -> None:
+    with pytest.raises(DomainSdkError, match=message):
+        compute_coverage_meters(
+            total_anchors=1,
+            indexed_anchors=1,
+            static_flags_open=0,
+            stage5_hits=0,
+            total_chunks=1,
+            fresh_chunks=1,
+            escalations_open=0,
+            probe_evidence=_probe_evidence(**overrides),
+        )

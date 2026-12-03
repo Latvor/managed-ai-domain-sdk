@@ -90,6 +90,65 @@ def require(condition: bool, message: str) -> None:
         raise DomainSdkError(message)
 
 
+def qualify_probe_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
+    """Qualify an independently scoped observation reported by a sensor."""
+    require(isinstance(evidence, Mapping), "probe_evidence must be an object")
+    if not evidence:
+        return {
+            "coverage_pct": 0.0,
+            "incomplete_reason": "missing_probe_evidence",
+            "status": "missing",
+        }
+
+    attribution = ("sensor_id", "sensor_layer", "predicate_owner", "scope_ref")
+    for field in attribution:
+        value = evidence.get(field)
+        require(isinstance(value, str) and bool(value.strip()), f"probe_evidence requires {field}")
+
+    status = evidence.get("status")
+    require(status in ("succeeded", "failed", "not_run"), "invalid probe_evidence status")
+    eligible = evidence.get("eligible")
+    inspected = evidence.get("inspected")
+    not_applicable = evidence.get("not_applicable", 0)
+    for count in (eligible, inspected, not_applicable):
+        require(type(count) is int and count >= 0, "probe counts must be non-negative integers")
+    require(inspected <= eligible, "probe inspected count exceeds eligible count")
+    require(status != "not_run" or inspected == 0, "an unrun probe cannot inspect subjects")
+
+    evidence_ref = evidence.get("evidence_ref")
+    violations = evidence.get("violation_count")
+    if status == "succeeded":
+        require(
+            isinstance(evidence_ref, str) and bool(evidence_ref.strip()),
+            "successful probe requires an evidence_ref",
+        )
+        require(type(violations) is int and violations >= 0, "invalid probe violation_count")
+        require(inspected > 0 or violations == 0, "violations require inspected subjects")
+    else:
+        require(violations is None, "failed or unrun probe cannot report a violation_count")
+
+    report = {
+        **{field: evidence[field] for field in attribution},
+        "coverage_pct": 100.0 * inspected / eligible if status == "succeeded" and eligible else 0.0,
+        "coverage_unknown": eligible - inspected if status == "succeeded" else eligible,
+        "eligible": eligible,
+        "evidence_ref": evidence_ref,
+        "inspected": inspected,
+        "not_applicable": not_applicable,
+        "status": status,
+        "violation_count": violations if inspected else None,
+    }
+    if status != "succeeded":
+        report["incomplete_reason"] = "probe_failed" if status == "failed" else "probe_not_run"
+    elif eligible == 0:
+        report["incomplete_reason"] = "no_probe_subjects"
+    elif inspected != eligible:
+        report["incomplete_reason"] = "incomplete_probe_coverage"
+    elif violations:
+        report["incomplete_reason"] = "probe_violations"
+    return report
+
+
 def sha256_bytes(data: bytes) -> str:
     """Lowercase hex SHA-256 digest of raw bytes."""
     return hashlib.sha256(data).hexdigest()

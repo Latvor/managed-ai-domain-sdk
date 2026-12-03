@@ -143,6 +143,27 @@ def test_sensor_binding_accepts_calibrated_scout_and_rejects_violations() -> Non
         validate_sensor_binding(bad_res)
 
 
+@pytest.mark.parametrize(
+    ("stdout", "exit_code", "message"),
+    [
+        ("", 0, "empty probe output"),
+        ("not JSON", 0, "invalid probe output"),
+        ("{}", 0, "empty probe output"),
+        ('{"all_passed": false}', 0, "probe failed self-check"),
+        ('{"all_passed": true}', 1, "exit 1"),
+    ],
+)
+def test_profiling_delegation_rejects_empty_and_failed_results(
+    tmp_path: Path, stdout: str, exit_code: int, message: str,
+) -> None:
+    cli = tmp_path / "profiling.py"
+    cli.write_text(f"print({stdout!r})\nraise SystemExit({exit_code})\n", encoding="utf-8")
+    with pytest.raises(
+        DomainSdkError, match=f"profiling sensor-discovery self-check: .*{message}"
+    ):
+        invoke_profiling_sensor_discovery("self-check", profiling_cli=cli)
+
+
 def test_sibling_profiling_sensor_discovery_delegation() -> None:
     cli = locate_profiling_cli(REPO_ROOT)
     if cli is None:
@@ -257,6 +278,41 @@ def test_cli_all_subcommands_deterministic_and_exit_2_on_bad_input(tmp_path: Pat
     p_bad = _run_cli("audit-symmetry", str(bad_json))
     assert p_bad.returncode == 2
     assert "Traceback" not in p_bad.stderr
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ({"empty_span_chunks": 1}, "empty_byte_span"),
+        ({"probe_evidence": None}, "missing_probe_evidence"),
+    ],
+)
+def test_coverage_cli_forwards_incomplete_inputs(
+    tmp_path: Path, extra: dict[str, Any], reason: str,
+) -> None:
+    path = tmp_path / "coverage.json"
+    path.write_text(
+        json.dumps({
+            "total_anchors": 1,
+            "indexed_anchors": 1,
+            "static_flags_open": 0,
+            "stage5_hits": 0,
+            "total_chunks": 1,
+            "fresh_chunks": 1,
+            "escalations_open": 0,
+            **extra,
+        }),
+        encoding="utf-8",
+    )
+    result = _run_cli("coverage-meters", str(path))
+    assert result.returncode == int("probe_evidence" in extra), result.stderr
+    report = json.loads(result.stdout)
+    assert report["meters"]["ingestion_done"] is False
+    assert report["incomplete_reason"] == reason
+    if "empty_span_chunks" in extra:
+        assert report["meters"]["attestations_fresh_pct"] == 0.0
+    else:
+        assert report["probe_evidence"]["coverage_pct"] == 0.0
 
 
 def test_architectural_hygiene_stdlib_zero_cycles_no_window_and_tenant_agnostic() -> None:

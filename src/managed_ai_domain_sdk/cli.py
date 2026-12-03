@@ -158,6 +158,9 @@ def run_compounding_cost(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_coverage_meters(raw: dict[str, Any]) -> dict[str, Any]:
+    probe_evidence = raw.get("probe_evidence")
+    if probe_evidence is None and "probe_evidence" in raw:
+        probe_evidence = {}
     return compute_coverage_meters(
         total_anchors=int(raw["total_anchors"]),
         indexed_anchors=int(raw["indexed_anchors"]),
@@ -166,6 +169,8 @@ def run_coverage_meters(raw: dict[str, Any]) -> dict[str, Any]:
         total_chunks=int(raw["total_chunks"]),
         fresh_chunks=int(raw["fresh_chunks"]),
         escalations_open=int(raw["escalations_open"]),
+        empty_span_chunks=raw.get("empty_span_chunks", 0),
+        probe_evidence=probe_evidence,
         min_anchors_pct=float(raw.get("min_anchors_pct", 100.0)),
         min_fresh_pct=float(raw.get("min_fresh_pct", 95.0)),
     )
@@ -579,8 +584,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         _emit(run_compounding_cost(_load_json(Path(args.input))), args.out)
         return 0
     if args.command == "coverage-meters":
-        _emit(run_coverage_meters(_load_json(Path(args.input))), args.out)
-        return 0
+        coverage = run_coverage_meters(_load_json(Path(args.input)))
+        _emit(coverage, args.out)
+        probe_gated = "probe_evidence" in coverage
+        return 1 if probe_gated and not coverage["meters"]["ingestion_done"] else 0
     if args.command == "promotion-gate":
         doc = run_promotion_gate(
             _load_json(Path(args.input)),

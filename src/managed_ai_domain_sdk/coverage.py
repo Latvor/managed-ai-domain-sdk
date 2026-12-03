@@ -16,6 +16,7 @@ from .types import (
     AttestationKey,
     CalibratedScoutSpec,
     CoverageMeters,
+    qualify_probe_evidence,
     require,
     seal_document,
     sha256_bytes,
@@ -166,13 +167,19 @@ def compute_coverage_meters(
     fresh_chunks: int,
     escalations_open: int,
     empty_span_chunks: int = 0,
+    probe_evidence: Mapping[str, Any] | None = None,
     min_anchors_pct: float = 100.0,
     min_fresh_pct: float = 95.0,
 ) -> dict[str, Any]:
-    """Compute coverage meters and require non-empty anchors and chunks for ingestion to be done."""
+    """Compute coverage; when supplied, probe evidence must also qualify for completion."""
     require(total_anchors >= 0 and 0 <= indexed_anchors <= total_anchors, "invalid anchor counts")
     require(total_chunks >= 0 and 0 <= fresh_chunks <= total_chunks, "invalid chunk counts")
-    require(empty_span_chunks >= 0, "empty_span_chunks must be >= 0")
+    require(
+        type(empty_span_chunks) is int and 0 <= empty_span_chunks <= total_chunks,
+        "invalid empty_span_chunks count",
+    )
+    fresh_chunks = min(fresh_chunks, total_chunks - empty_span_chunks)
+    probe = None if probe_evidence is None else qualify_probe_evidence(probe_evidence)
     require(
         static_flags_open >= 0 and stage5_hits >= 0 and escalations_open >= 0, "counts must be >= 0"
     )
@@ -184,6 +191,7 @@ def compute_coverage_meters(
     done = (
         has_eligible_units
         and not has_empty_spans
+        and (probe is None or "incomplete_reason" not in probe)
         and anchors_pct >= min_anchors_pct
         and fresh_pct >= min_fresh_pct
         and static_flags_open == 0
@@ -201,6 +209,7 @@ def compute_coverage_meters(
     report: dict[str, Any] = {
         "meters": meters.to_dict(),
         "schema": COVERAGE_SCHEMA,
+        "sensor_layer": "sdk_coverage",
         "thresholds": {
             "min_anchors_pct": min_anchors_pct,
             "min_fresh_pct": min_fresh_pct,
@@ -217,6 +226,10 @@ def compute_coverage_meters(
         report["incomplete_reason"] = "no_eligible_units"
     elif has_empty_spans:
         report["incomplete_reason"] = "empty_byte_span"
+    if probe is not None:
+        report["probe_evidence"] = probe
+        if "incomplete_reason" in probe:
+            report.setdefault("incomplete_reason", probe["incomplete_reason"])
     return seal_document(report)
 
 
@@ -235,6 +248,7 @@ def plan_incremental_coverage(
     static_flags_open: int = 0,
     stage5_hits: int = 0,
     escalations_open: int = 0,
+    probe_evidence: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build an O(delta) chunked coverage plan plus the 5 universal Ingestion-Done meters."""
     norm_dom = domain.strip().lower()
@@ -250,12 +264,14 @@ def plan_incremental_coverage(
         else set(cached_key_digests)
     )
 
+    indexed_anchors = 0
     total_chunks = 0
     fresh_chunks = 0
     empty_span_chunks = 0
     delta_items: list[dict[str, Any]] = []
     for target in targets:
         raw_len = len(target.content.encode("utf-8"))
+        indexed_anchors += int(raw_len > 0)
         chunks = chunk_blob(
             target.content, max_chunk_bytes=max_chunk_bytes, overlap_bytes=overlap_bytes
         )
@@ -297,13 +313,14 @@ def plan_incremental_coverage(
     ]
     meter_doc = compute_coverage_meters(
         total_anchors=len(targets),
-        indexed_anchors=len(targets),
+        indexed_anchors=indexed_anchors,
         static_flags_open=static_flags_open,
         stage5_hits=stage5_hits,
         total_chunks=total_chunks,
         fresh_chunks=fresh_chunks,
         escalations_open=escalations_open,
         empty_span_chunks=empty_span_chunks,
+        probe_evidence=probe_evidence,
     )
     plan: dict[str, Any] = {
         "batches": batches,
@@ -321,8 +338,12 @@ def plan_incremental_coverage(
             "sensor_version": sensor_version,
         },
         "schema": COVERAGE_SCHEMA,
+        "sensor_layer": meter_doc["sensor_layer"],
+        "totals": meter_doc["totals"],
         "total_chunks": total_chunks,
     }
     if "incomplete_reason" in meter_doc:
         plan["incomplete_reason"] = meter_doc["incomplete_reason"]
+    if "probe_evidence" in meter_doc:
+        plan["probe_evidence"] = meter_doc["probe_evidence"]
     return seal_document(plan)

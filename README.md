@@ -30,6 +30,27 @@ python -B -m managed_ai_domain_sdk ambiguity-scan PATH_TO_SOURCE_FILE
 python -B -m managed_ai_domain_sdk promotion-gate FRONTIER_INPUT.json
 ```
 
+## Probe coverage
+
+Pass `probe_evidence` to `compute_coverage_meters`, `plan_incremental_coverage`, or
+`coverage-meters` when completion depends on a probe. Use an empty object when
+required evidence is missing. Omitting the field computes ingestion coverage
+from the existing anchor, chunk, and attestation meters.
+
+Bind the probe to an independently defined roster with `scope_ref`. Supply
+`sensor_id`, `sensor_layer`, and `predicate_owner` to identify the instrument and
+the authority for its rule. Report `eligible`, `inspected`, and optionally
+`not_applicable` from that scope. A `succeeded` probe also supplies a pinned
+`evidence_ref` and a `violation_count`. Use `failed` or `not_run` when the probe
+could not complete, and leave `violation_count` unset.
+
+The gate requires at least one eligible subject, successful inspection of every
+eligible subject, and zero violations. The report preserves the probe's
+attribution, denominator, and unknown coverage alongside the SDK's ingestion
+meters. A fully inspected run can report 100% probe coverage and still block
+completion if the probe found violations. When probe evidence is supplied, the
+CLI exits 1 for incomplete ingestion.
+
 ## Verification
 
 ```bash
