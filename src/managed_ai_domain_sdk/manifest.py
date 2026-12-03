@@ -99,7 +99,7 @@ def _extract_second_hop_pointers(base_dir: Path, entry_files: list[Path]) -> tup
 
 def _check_catalogue_pins(
     manifest_dir: Path, dom: Mapping[str, Any]
-) -> tuple[dict[str, dict[str, Any]], list[str], str]:
+) -> tuple[dict[str, dict[str, Any]], list[str], str, int]:
     cat_ref = dom.get("catalogue")
     require(
         isinstance(cat_ref, Mapping)
@@ -129,6 +129,7 @@ def _check_catalogue_pins(
 
     source_root = (manifest_dir / str(dom.get("source_root", "."))).resolve()
     by_id: dict[str, dict[str, Any]] = {}
+    sealed_count = 0
     for row in sources:
         if not isinstance(row, dict) or not isinstance(row.get("id"), str):
             errors.append("malformed source row in catalogue.json")
@@ -143,6 +144,17 @@ def _check_catalogue_pins(
             errors.append(f"{sid}: missing path")
             continue
         fpath = (source_root / rel_path).resolve()
+        if row.get("exposure") == "sealed":
+            sealed_count += 1
+            raw_bytes = row.get("bytes")
+            if type(raw_bytes) is not int or raw_bytes < 0:
+                errors.append(f"{sid}: sealed source requires non-negative integer bytes")
+            raw_sha = row.get("sha256")
+            if not isinstance(raw_sha, str) or not _SHA256_RE.match(raw_sha):
+                errors.append(f"{sid}: sealed source requires 64-hex sha256")
+            if fpath.exists():
+                errors.append(f"{sid}: sealed source must not be exposed on disk at {rel_path}")
+            continue
         if not fpath.is_file():
             errors.append(f"{sid}: missing file {rel_path}")
             continue
@@ -152,7 +164,7 @@ def _check_catalogue_pins(
         actual_sha = sha256_bytes(raw)
         if row.get("sha256") != actual_sha:
             errors.append(f"{sid}: sha256 mismatch")
-    return by_id, errors, actual_cat_sha
+    return by_id, errors, actual_cat_sha, sealed_count
 
 
 def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
@@ -166,7 +178,7 @@ def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
     domain_id = str(dom.get("id", "")).strip()
     require(bool(domain_id), "domain.json requires non-empty id")
 
-    by_id, errors, cat_sha = _check_catalogue_pins(manifest_dir, dom)
+    by_id, errors, cat_sha, sealed_count = _check_catalogue_pins(manifest_dir, dom)
     source_root = (manifest_dir / str(dom.get("source_root", "."))).resolve()
 
     entry_ids_raw = dom.get("entry_sources")
@@ -239,6 +251,7 @@ def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
             "schema_count": len(dom.get("schemas") or {})
             if isinstance(dom.get("schemas"), dict)
             else 0,
+            "sealed_source_count": sealed_count,
             "tool_count": len(tool_ids),
             "version": str(dom.get("version", "")),
         }

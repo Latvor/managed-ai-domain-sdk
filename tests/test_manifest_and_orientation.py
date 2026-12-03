@@ -257,3 +257,52 @@ def test_live_all_seven_sibling_domains_parse_cleanly() -> None:
         assert audit["entry_source_count"] >= 1, name
     assert results["managed-ai-domain-writing"]["passed"] is True
     assert results["managed-ai-domain-writing"]["readiness"]["has_sensor_binding"] is True
+
+
+def test_validate_domain_manifest_respects_sealed_exposure_custody(tmp_path: Path) -> None:
+    d_root = _build_synthetic_domain(tmp_path / "sealed-ok")
+    cat_path = d_root / "catalogue.json"
+    cat = json.loads(cat_path.read_text(encoding="utf-8"))
+    cat["sources"].append(
+        {
+            "bytes": 1024,
+            "exposure": "sealed",
+            "id": "demo/sealed-corpus.jsonl",
+            "kind": "data",
+            "path": "sealed/corpus.jsonl",
+            "sha256": "b" * 64,
+            "summary": "Sealed corpus metadata",
+            "title": "Sealed corpus",
+        }
+    )
+    cat_bytes = (json.dumps(cat, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    cat_path.write_bytes(cat_bytes)
+    dom_path = d_root / "domain.json"
+    dom = json.loads(dom_path.read_text(encoding="utf-8"))
+    dom["catalogue"]["sha256"] = sha256_bytes(cat_bytes)
+    dom_path.write_text(json.dumps(dom, indent=2), encoding="utf-8")
+
+    ok = validate_domain_manifest(d_root)
+    assert ok["passed"] is True
+    assert ok["sealed_source_count"] == 1
+    assert ok["errors"] == []
+
+    # Exposing a sealed file on disk must fail custody validation.
+    leaked = d_root / "sealed" / "corpus.jsonl"
+    leaked.parent.mkdir(parents=True, exist_ok=True)
+    leaked.write_bytes(b"leaked")
+    fail_leaked = validate_domain_manifest(d_root)
+    assert fail_leaked["passed"] is False
+    assert any("must not be exposed on disk" in e for e in fail_leaked["errors"])
+    leaked.unlink()
+
+    # Invalid sha256 metadata on a sealed entry must also fail.
+    cat["sources"][-1]["sha256"] = "not-a-sha256"
+    cat_bytes = (json.dumps(cat, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    cat_path.write_bytes(cat_bytes)
+    dom["catalogue"]["sha256"] = sha256_bytes(cat_bytes)
+    dom_path.write_text(json.dumps(dom, indent=2), encoding="utf-8")
+    fail_sha = validate_domain_manifest(d_root)
+    assert fail_sha["passed"] is False
+    assert any("requires 64-hex sha256" in e for e in fail_sha["errors"])
+
