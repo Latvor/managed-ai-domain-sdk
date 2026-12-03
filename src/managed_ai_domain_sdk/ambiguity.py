@@ -1,7 +1,7 @@
-"""Cross-domain `open-unknown/1` ambiguity frontier, pre-promotion gate, and code scanner.
+"""Cross-domain `open-unknown/1` ambiguity frontier, pre-promotion gate, and extractor registry.
 
-Mechanically tracks open unknowns before promoting any candidate finding, claim, or decision
-across domains (code, products, presentation, business, media, writing, research):
+Domain-neutral contract for tracking open unknowns before promoting any candidate finding,
+claim, or decision across arbitrary domains:
 
 - Hard promotion blocker: `resolvable_in_repo` unknowns MUST be resolved (`resolved_confirmed`,
   `resolved_refuted`, or `resolved_reframed`) with verbatim evidence before promotion.
@@ -9,73 +9,21 @@ across domains (code, products, presentation, business, media, writing, research
   to `E2`/`E3`.
 - Irreducible static boundaries: `irreducible_static_boundary` may remain open ONLY as an
   explicit `BOUNDED_UNCERTAINTY` attachment, automatically capping epistemic tier below `E1`.
-- Deterministic static ambiguity-surface extractor: pure-stdlib scanner over Go, Rust, Python,
-  TypeScript/JavaScript, SQL, and Shell slices with zero LLM calls.
+- Open plugin registry: domain packages register their own vertical ambiguity extractors via
+  `AmbiguityExtractor` / `AmbiguityExtractorRegistry` without baking domain-specific syntax
+  parsers into this horizontal SDK.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from .types import OPEN_UNKNOWN_SCHEMA, DomainSdkError, require, seal_document
 
 BOUNDED_UNCERTAINTY_TAG = "BOUNDED_UNCERTAINTY"
-
-SUPPORTED_SCAN_LANGUAGES: tuple[str, ...] = (
-    "go",
-    "rust",
-    "python",
-    "typescript",
-    "sql",
-    "shell",
-)
-
-_LANGUAGE_ALIASES: dict[str, str] = {
-    "go": "go",
-    "golang": "go",
-    "rs": "rust",
-    "rust": "rust",
-    "py": "python",
-    "python": "python",
-    "ts": "typescript",
-    "tsx": "typescript",
-    "js": "typescript",
-    "jsx": "typescript",
-    "mjs": "typescript",
-    "cjs": "typescript",
-    "javascript": "typescript",
-    "typescript": "typescript",
-    "sql": "sql",
-    "sh": "shell",
-    "bash": "shell",
-    "zsh": "shell",
-    "ps1": "shell",
-    "powershell": "shell",
-    "shell": "shell",
-}
-
-_EXT_TO_LANGUAGE: dict[str, str] = {
-    ".go": "go",
-    ".rs": "rust",
-    ".py": "python",
-    ".pyi": "python",
-    ".ts": "typescript",
-    ".tsx": "typescript",
-    ".js": "typescript",
-    ".jsx": "typescript",
-    ".mjs": "typescript",
-    ".cjs": "typescript",
-    ".sql": "sql",
-    ".sh": "shell",
-    ".bash": "shell",
-    ".zsh": "shell",
-    ".ps1": "shell",
-}
 
 
 class UnknownKind(StrEnum):
@@ -171,7 +119,7 @@ class OpenUnknown:
     resolvability: Resolvability
     question: str
     anchor: str = ""
-    domain: str = "code"
+    domain: str = "generic"
     status: UnknownStatus = UnknownStatus.open
     resolution_evidence: str = ""
     resolution_anchor: str = ""
@@ -300,7 +248,7 @@ class OpenUnknown:
             ),
             question=str(raw["question"]),
             anchor=str(raw.get("anchor", "")),
-            domain=str(raw.get("domain", "code")),
+            domain=str(raw.get("domain", "generic")),
             status=status,
             resolution_evidence=str(raw.get("resolution_evidence", "")),
             resolution_anchor=str(raw.get("resolution_anchor", "")),
@@ -323,7 +271,7 @@ class AmbiguityFrontier:
         self,
         *,
         candidate_id: str = "candidate",
-        domain: str = "code",
+        domain: str = "generic",
         unknowns: Sequence[OpenUnknown] = (),
     ) -> None:
         require(bool(candidate_id.strip()), "candidate_id must be non-empty")
@@ -616,590 +564,98 @@ class AmbiguityFrontier:
         unknowns = [OpenUnknown.from_dict(item) for item in raw_unknowns]
         return cls(
             candidate_id=str(raw.get("candidate_id", "candidate")),
-            domain=str(raw.get("domain", "code")),
+            domain=str(raw.get("domain", "generic")),
             unknowns=unknowns,
         )
 
 
-# ---------------------------------------------------------------------------
-# Deterministic Static Ambiguity-Surface Extractor (pure stdlib, zero LLM)
-# ---------------------------------------------------------------------------
+@runtime_checkable
+class AmbiguityExtractor(Protocol):
+    """Open plugin protocol implemented by vertical domains to extract `OpenUnknown`s."""
+
+    def extract(
+        self,
+        artifact: str,
+        *,
+        anchor_prefix: str = "",
+        domain: str = "generic",
+        context: Mapping[str, Any] | None = None,
+    ) -> Sequence[OpenUnknown]: ...
 
 
-@dataclass(frozen=True)
-class _ScanRule:
-    rule_id: str
-    languages: frozenset[str]
-    kind: UnknownKind
-    resolvability: Resolvability
-    pattern: re.Pattern[str]
-    question_template: str
-    requires_unbounded_window: bool = False
-    requires_loop_context: bool = False
-    max_tier_cap: EpistemicTier | None = None
+class AmbiguityExtractorRegistry:
+    """Open registry binding vertical-domain ambiguity extractors without SDK coupling."""
 
+    def __init__(self) -> None:
+        self._extractors: dict[str, AmbiguityExtractor] = {}
 
-_ALL_LANGS: frozenset[str] = frozenset(SUPPORTED_SCAN_LANGUAGES)
-_CODE_LANGS: frozenset[str] = frozenset({"go", "rust", "python", "typescript"})
-
-_BOUND_GUARD_RE = re.compile(
-    r"\b(?:LIMIT|TOP\s+\d+|FETCH\s+FIRST|maxlen|max_len|max_size|max_items|"
-    r"max_bytes|max_rows|max_entries|max_results|MAX_[A-Z0-9_]+|limit\s*[=:]|"
-    r"page_size|batch_size|window_size|capacity|evict|lru|ttl|truncate|"
-    r"LimitReader|take\s*\(|growth-bounds)\b",
-    re.IGNORECASE,
-)
-
-_LOOP_HEADER_RE = re.compile(
-    r"^\s*(?:for\b|while\b|loop\b|async\s+for\b|\.forEach\s*\(|for\s*\()",
-    re.IGNORECASE,
-)
-
-_IMPORT_LINE_RE = re.compile(
-    r"^\s*(?:import\b|from\s+[\w.]+\s+import\b|use\s+[\w:]+|package\s+\w+|export\s+type\b)"
-)
-
-_SCAN_RULES: tuple[_ScanRule, ...] = (
-    # 1. Environment variables & runtime config lookups
-    _ScanRule(
-        rule_id="env_lookup_go",
-        languages=frozenset({"go"}),
-        kind=UnknownKind.external_config_or_env,
-        resolvability=Resolvability.irreducible_static_boundary,
-        pattern=re.compile(r"\bos\.(?:Getenv|LookupEnv|ExpandEnv)\s*\(([^)\n]{0,80})\)"),
-        question_template=(
-            "Runtime env lookup `{match}` is external to repo; "
-            "verify default and production value."
-        ),
-    ),
-    _ScanRule(
-        rule_id="env_lookup_rust",
-        languages=frozenset({"rust"}),
-        kind=UnknownKind.external_config_or_env,
-        resolvability=Resolvability.irreducible_static_boundary,
-        pattern=re.compile(r"\b(?:std::)?env::(?:var|var_os)\s*\(([^)\n]{0,80})\)"),
-        question_template=(
-            "Runtime env lookup `{match}` is external to repo; "
-            "verify deployment value and fallback."
-        ),
-    ),
-    _ScanRule(
-        rule_id="env_lookup_python",
-        languages=frozenset({"python"}),
-        kind=UnknownKind.external_config_or_env,
-        resolvability=Resolvability.irreducible_static_boundary,
-        pattern=re.compile(
-            r"\bos\.(?:getenv\s*\([^)\n]{0,80}\)|"
-            r"environ(?:\.get\s*\([^)\n]{0,80}\)|\[[^\]\n]{0,80}\]))"
-        ),
-        question_template=(
-            "Runtime env lookup `{match}` is external to repo; "
-            "verify deployment value and fallback."
-        ),
-    ),
-    _ScanRule(
-        rule_id="env_lookup_ts",
-        languages=frozenset({"typescript"}),
-        kind=UnknownKind.external_config_or_env,
-        resolvability=Resolvability.irreducible_static_boundary,
-        pattern=re.compile(
-            r"\b(?:process\.env(?:\.[A-Za-z_]\w*|\[[^\]\n]{0,60}\])|"
-            r"Deno\.env\.get\s*\([^)\n]{0,60}\)|import\.meta\.env\.[A-Za-z_]\w*)"
-        ),
-        question_template=(
-            "Runtime env lookup `{match}` is external to repo; "
-            "verify runtime and build env configuration."
-        ),
-    ),
-    _ScanRule(
-        rule_id="env_lookup_shell",
-        languages=frozenset({"shell"}),
-        kind=UnknownKind.external_config_or_env,
-        resolvability=Resolvability.irreducible_static_boundary,
-        pattern=re.compile(
-            r"(?:\$\{[A-Z][A-Z0-9_]{2,}(?::[-=?+][^}\n]{0,40})?\}|\$env:[A-Za-z_]\w*)"
-        ),
-        question_template=(
-            "Shell env dependency `{match}` is external to repo; "
-            "verify runtime env binding."
-        ),
-    ),
-    _ScanRule(
-        rule_id="feature_flag_or_config_guard",
-        languages=_CODE_LANGS,
-        kind=UnknownKind.external_config_or_env,
-        resolvability=Resolvability.resolvable_in_repo,
-        pattern=re.compile(
-            r"\b(?:if\b[^\n]{0,40}\b(?:cfg|config|opts|options|settings|flags?)\.[A-Za-z_]\w*|"
-            r"if\b[^\n]{0,40}\b[A-Za-z_]\w*(?:enabled|flag|feature)[A-Za-z0-9_]*\b|"
-            r"(?:feature_?flag|is_?enabled|isFeatureEnabled|featureEnabled|flag_?enabled|"
-            r"get_?flag|check_?flag|viper\.Get\w*)\s*\()",
-            re.IGNORECASE,
-        ),
-        question_template=(
-            "Conditional config/feature guard `{match}` alters control flow; "
-            "trace defaults and config sources in-repo."
-        ),
-    ),
-    # 2. Dynamic dispatch / interface / callback / route registration
-    _ScanRule(
-        rule_id="dynamic_dispatch_go",
-        languages=frozenset({"go"}),
-        kind=UnknownKind.unresolved_caller_or_dispatch,
-        resolvability=Resolvability.resolvable_in_repo,
-        pattern=re.compile(
-            r"(?:\breflect\.(?:ValueOf|TypeOf|New)\s*\(|\bServeHTTP\s*\(|\.\(\s*\*?[A-Z]\w*\s*\))"
-        ),
-        question_template=(
-            "Dynamic dispatch/reflection site `{match}` may target multiple concrete types; "
-            "enumerate implementations in-repo."
-        ),
-    ),
-    _ScanRule(
-        rule_id="dynamic_dispatch_rust",
-        languages=frozenset({"rust"}),
-        kind=UnknownKind.unresolved_caller_or_dispatch,
-        resolvability=Resolvability.resolvable_in_repo,
-        pattern=re.compile(r"\b(?:Box|Arc|Rc)<\s*dyn\s+[A-Z]\w*|\bdyn\s+[A-Z]\w*"),
-        question_template=(
-            "Trait-object dynamic dispatch `{match}` hides concrete implementors; "
-            "check all `impl` blocks in-repo."
-        ),
-    ),
-    _ScanRule(
-        rule_id="dynamic_dispatch_python",
-        languages=frozenset({"python"}),
-        kind=UnknownKind.unresolved_caller_or_dispatch,
-        resolvability=Resolvability.resolvable_in_repo,
-        pattern=re.compile(
-            r"\b(?:getattr\s*\(|importlib\.import_module\s*\(|__getattr__\s*\(|"
-            r"(?:handlers|registry|callbacks|routes)\[[^\]\n]{1,60}\]\s*\()"
-        ),
-        question_template=(
-            "Dynamic dispatch `{match}` resolves targets at runtime; "
-            "trace all registered callables in-repo."
-        ),
-    ),
-    _ScanRule(
-        rule_id="dynamic_dispatch_ts",
-        languages=frozenset({"typescript"}),
-        kind=UnknownKind.unresolved_caller_or_dispatch,
-        resolvability=Resolvability.resolvable_in_repo,
-        pattern=re.compile(
-            r"\b(?:new\s+Proxy\s*\(|new\s+Function\s*\(|eval\s*\(|"
-            r"(?:handlers|registry|callbacks|routes)\[[^\]\n]{1,60}\]\s*\()"
-        ),
-        question_template=(
-            "Dynamic dispatch `{match}` resolves targets at runtime; "
-            "verify all registered handlers in-repo."
-        ),
-    ),
-    _ScanRule(
-        rule_id="route_or_callback_registration",
-        languages=_CODE_LANGS,
-        kind=UnknownKind.unresolved_caller_or_dispatch,
-        resolvability=Resolvability.resolvable_in_repo,
-        pattern=re.compile(
-            r"(?:\.(?:HandleFunc|Handle|Route)\s*\(|"
-            r"\b(?:router|mux|app|r)\.(?:Get|Post|Put|Delete|Patch|"
-            r"get|post|put|delete|patch)\s*\(|"
-            r"@(?:app|router|bp)\.(?:route|get|post|put|delete|patch)\s*\()"
-        ),
-        question_template=(
-            "Route/callback registration `{match}` defines an entry surface; "
-            "verify callers and mounted sub-routers in-repo."
-        ),
-    ),
-    # 3. Hidden guard / middleware / auth / sanitizer hooks
-    _ScanRule(
-        rule_id="middleware_or_guard_hook",
-        languages=_CODE_LANGS,
-        kind=UnknownKind.hidden_guard_or_middleware,
-        resolvability=Resolvability.resolvable_in_repo,
-        pattern=re.compile(
-            r"(?:\b(?:router|mux|app|r|srv|server)\.Use\s*\(|"
-            r"\.(?:layer|route_layer|before_request|add_middleware)\s*\(|"
-            r"\b(?:withAuth|requireAuth|authGuard|rateLimit|validateRequest|Depends)\s*\(|"
-            r"@(?:login_required|permission_required|auth_required|middleware)\b)"
-        ),
-        question_template=(
-            "Guard/middleware hook `{match}` may not cover every entry path; "
-            "trace all routes reaching this handler in-repo."
-        ),
-    ),
-    # 4. External network / RPC / DB / subprocess boundaries
-    _ScanRule(
-        rule_id="external_network_or_rpc",
-        languages=_ALL_LANGS,
-        kind=UnknownKind.cross_repo_or_runtime_boundary,
-        resolvability=Resolvability.irreducible_static_boundary,
-        pattern=re.compile(
-            r"(?:\bhttp\.(?:Get|Post|Do|NewRequest\w*)\s*\(|"
-            r"\b(?:reqwest|hyper|tonic|grpc)::[A-Za-z_]\w*|"
-            r"\b(?:requests|httpx)\.(?:get|post|put|delete|patch|request)\s*\(|"
-            r"\burllib\.request\.urlopen\s*\(|"
-            r"\b(?:fetch|axios\.(?:get|post|put|delete|request))\s*\(|"
-            r"\b(?:net\.Dial\w*|TcpStream::connect)\s*\(|"
-            r"(?:^|[;&|]\s*)(?:curl|wget)\s+)"
-        ),
-        question_template=(
-            "External network/RPC boundary `{match}` depends on remote service, "
-            "timeout, proxy, or WAF behavior outside the repo."
-        ),
-    ),
-    _ScanRule(
-        rule_id="external_subprocess_boundary",
-        languages=_CODE_LANGS,
-        kind=UnknownKind.cross_repo_or_runtime_boundary,
-        resolvability=Resolvability.resolvable_by_probe_or_test,
-        pattern=re.compile(
-            r"\b(?:exec\.Command(?:Context)?\s*\(|Command::new\s*\(|"
-            r"subprocess\.(?:run|Popen|call|check_call|check_output)\s*\(|"
-            r"os\.system\s*\(|child_process\.(?:exec|spawn|execFile)\w*\s*\()"
-        ),
-        question_template=(
-            "Subprocess boundary `{match}` depends on external binary version, "
-            "PATH, and exit codes; verify via probe/test."
-        ),
-    ),
-    _ScanRule(
-        rule_id="external_db_or_sql_boundary",
-        languages=_ALL_LANGS,
-        kind=UnknownKind.cross_repo_or_runtime_boundary,
-        resolvability=Resolvability.resolvable_by_probe_or_test,
-        pattern=re.compile(
-            r"(?:\.(?:Query|QueryRow|QueryContext|QueryRowContext|Exec|ExecContext)\s*\(|"
-            r"\b(?:sqlx::query\w*|diesel::sql_query)\s*[!(]|"
-            r"\b(?:cursor|session|conn|db|pool)\.(?:execute|executemany|query)\s*\(|"
-            r"\b(?:ALTER\s+TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX|LOCK\s+TABLE)\b)"
-        ),
-        question_template=(
-            "Database/SQL boundary `{match}` depends on live schema, indexes, "
-            "isolation level, and dialect; verify against target DB/test."
-        ),
-    ),
-    # 5. Unobserved runtime / platform / dialect branches
-    _ScanRule(
-        rule_id="platform_or_dialect_branch",
-        languages=_ALL_LANGS,
-        kind=UnknownKind.unobserved_runtime_behavior,
-        resolvability=Resolvability.resolvable_by_probe_or_test,
-        pattern=re.compile(
-            r"(?:\bruntime\.GOOS\b|#\[cfg\((?!\s*test\s*\))[^\]\n]{1,60}\)\]|"
-            r"\bcfg!\s*\((?!\s*test\s*\))[^)\n]{1,60}\)|"
-            r"\bsys\.platform\b|\bos\.name\b|\bprocess\.platform\b|"
-            r"\b(?:NODE_ENV|APP_ENV|GO_ENV|RAILS_ENV)\b|"
-            r"\b(?:if|switch|match)\b[^\n]{0,40}\b(?:dialect|db_?driver|driver_?name)\b)"
-        ),
-        question_template=(
-            "Runtime platform/dialect branch `{match}` varies by deployment; "
-            "confirm active branch via probe/test."
-        ),
-        max_tier_cap=EpistemicTier.E3,
-    ),
-    # 6. Unbounded data scale / cardinality sites missing growth-bounds/1 cap
-    _ScanRule(
-        rule_id="unbounded_stream_or_fetchall",
-        languages=_CODE_LANGS,
-        kind=UnknownKind.data_scale_or_cardinality,
-        resolvability=Resolvability.resolvable_in_repo,
-        pattern=re.compile(
-            r"(?:\b(?:io|ioutil)\.ReadAll\s*\(|\.(?:read_to_end|read_to_string|fetchall)\s*\()"
-        ),
-        question_template=(
-            "Unbounded read `{match}` lacks a local growth-bounds/1 cap (`[n_min, n_max]`); "
-            "verify upstream size limit or enforce a bound."
-        ),
-        requires_unbounded_window=True,
-    ),
-    _ScanRule(
-        rule_id="unbounded_query_missing_limit",
-        languages=_ALL_LANGS,
-        kind=UnknownKind.data_scale_or_cardinality,
-        resolvability=Resolvability.resolvable_in_repo,
-        pattern=re.compile(
-            r"(?:\bSELECT\b[^\n;]{1,120}\bFROM\b|\.(?:findMany|objects\.all)\s*\(\s*\))",
-            re.IGNORECASE,
-        ),
-        question_template=(
-            "Query `{match}` has no local LIMIT/pagination bound (`growth-bounds/1`); "
-            "check cardinality `[n_min, n_max]` and r/w ratio."
-        ),
-        requires_unbounded_window=True,
-    ),
-    _ScanRule(
-        rule_id="unbounded_queue_or_channel",
-        languages=_CODE_LANGS,
-        kind=UnknownKind.data_scale_or_cardinality,
-        resolvability=Resolvability.resolvable_in_repo,
-        pattern=re.compile(
-            r"\b(?:unbounded_channel\s*\(|mpsc::channel\s*\(\s*\)|"
-            r"(?:queue|asyncio)\.Queue\s*\(\s*\)|deque\s*\(\s*\))"
-        ),
-        question_template=(
-            "Unbounded queue/channel `{match}` lacks backpressure or `growth-bounds/1` cap; "
-            "verify arrival vs service rate."
-        ),
-        requires_unbounded_window=True,
-    ),
-    _ScanRule(
-        rule_id="unbounded_loop_accumulation",
-        languages=_CODE_LANGS,
-        kind=UnknownKind.data_scale_or_cardinality,
-        resolvability=Resolvability.resolvable_in_repo,
-        pattern=re.compile(
-            r"(?:\bappend\s*\([^\n]{1,60}\)|\.(?:append|push|extend)\s*\([^\n]{1,60}\))"
-        ),
-        question_template=(
-            "Loop accumulation `{match}` has no nearby bound/cap (`growth-bounds/1`); "
-            "verify input cardinality `[n_min, n_max]`."
-        ),
-        requires_unbounded_window=True,
-        requires_loop_context=True,
-    ),
-)
-
-
-def detect_language(path_or_name: str) -> str:
-    """Infer canonical scanner language from a filename or path, or `'auto'` if unknown."""
-    suffix = Path(path_or_name).suffix.lower()
-    return _EXT_TO_LANGUAGE.get(suffix, "auto")
-
-
-def normalize_language(language: str, *, file_path: str = "") -> str:
-    """Normalize a language identifier or infer it from `file_path`."""
-    cleaned = language.strip().lower()
-    if cleaned in ("", "auto"):
-        return detect_language(file_path) if file_path else "auto"
-    if cleaned in _LANGUAGE_ALIASES:
-        return _LANGUAGE_ALIASES[cleaned]
-    raise DomainSdkError(
-        f"unsupported language {language!r}; expected 'auto' or one of {SUPPORTED_SCAN_LANGUAGES}"
-    )
-
-
-def _strip_line_comment(line: str, language: str) -> str:
-    """Strip single-line comments without mangling quoted strings."""
-    marker = "#" if language in ("python", "shell") else ("--" if language == "sql" else "//")
-    in_single = False
-    in_double = False
-    escaped = False
-    mlen = len(marker)
-    for idx, ch in enumerate(line):
-        if escaped:
-            escaped = False
-            continue
-        if ch == "\\" and (in_single or in_double):
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif not in_single and not in_double and line[idx : idx + mlen] == marker:
-            return line[:idx]
-    return line
-
-
-def _clean_source_lines(source_text: str, language: str) -> list[str]:
-    """Return comment- and docstring-stripped lines preserving 1:1 line numbering."""
-    uses_block = language in ("go", "rust", "typescript", "sql", "auto")
-    is_python = language == "python"
-    cleaned: list[str] = []
-    in_block = False
-    py_doc_delim: str | None = None
-    for raw_line in source_text.splitlines():
-        line = raw_line
-        if is_python:
-            stripped = line.strip()
-            if py_doc_delim is not None:
-                if py_doc_delim in stripped:
-                    py_doc_delim = None
-                cleaned.append("")
-                continue
-            for delim in ('"""', "'''"):
-                if stripped.startswith(delim):
-                    if stripped.count(delim) == 1:
-                        py_doc_delim = delim
-                    line = ""
-                    break
-        if uses_block:
-            if in_block:
-                end_idx = line.find("*/")
-                if end_idx == -1:
-                    cleaned.append("")
-                    continue
-                line = line[end_idx + 2 :]
-                in_block = False
-            line = re.sub(r"/\*.*?\*/", "", line)
-            start_idx = line.find("/*")
-            if start_idx != -1:
-                line = line[:start_idx]
-                in_block = True
-        cleaned.append(_strip_line_comment(line, language))
-    return cleaned
-
-
-def _window_has_bound(lines: Sequence[str], idx: int, radius: int = 5) -> bool:
-    lo = max(0, idx - radius)
-    hi = min(len(lines), idx + radius + 1)
-    return any(_BOUND_GUARD_RE.search(lines[j]) is not None for j in range(lo, hi))
-
-
-def _has_recent_loop_header(lines: Sequence[str], idx: int, lookback: int = 5) -> bool:
-    lo = max(0, idx - lookback)
-    return any(_LOOP_HEADER_RE.search(lines[j]) is not None for j in range(lo, idx))
-
-
-def _active_rules(language: str) -> tuple[_ScanRule, ...]:
-    if language == "auto":
-        return _SCAN_RULES
-    return tuple(rule for rule in _SCAN_RULES if language in rule.languages)
-
-
-def _scan_lines_for_unknowns(
-    lines: Sequence[str],
-    *,
-    language: str,
-    file_path: str,
-    start_line: int,
-    domain: str,
-    scope: str,
-    seen_keys: set[tuple[str, str]],
-    max_findings: int,
-    id_offset: int,
-) -> list[OpenUnknown]:
-    rules = _active_rules(language)
-    found: list[OpenUnknown] = []
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped or _IMPORT_LINE_RE.match(line):
-            continue
-        for rule in rules:
-            if len(found) >= max_findings:
-                return found
-            match = rule.pattern.search(line)
-            if match is None:
-                continue
-            if rule.requires_loop_context and not _has_recent_loop_header(lines, idx):
-                continue
-            if rule.requires_unbounded_window and _window_has_bound(lines, idx):
-                continue
-            snippet = " ".join(match.group(0).strip().split())
-            dedup_key = (rule.rule_id, snippet.lower())
-            if dedup_key in seen_keys:
-                continue
-            seen_keys.add(dedup_key)
-            line_no = start_line + idx
-            anchor = f"{file_path}:{line_no}" if file_path else f"L{line_no}"
-            uid = f"u-{id_offset + len(found) + 1:03d}-{rule.rule_id}"
-            found.append(
-                OpenUnknown(
-                    unknown_id=uid,
-                    kind=rule.kind,
-                    resolvability=rule.resolvability,
-                    question=rule.question_template.format(match=snippet),
-                    anchor=anchor,
-                    domain=domain,
-                    max_tier_cap=rule.max_tier_cap,
-                    rule_id=rule.rule_id,
-                    line=line_no,
-                    scope=scope,
-                )
-            )
-    return found
-
-
-def scan_to_frontier(
-    source_text: str,
-    language: str = "auto",
-    *,
-    candidate_id: str = "slice",
-    file_path: str = "",
-    start_line: int = 1,
-    enclosing_context: str = "",
-    domain: str = "code",
-    max_findings: int = 100,
-) -> AmbiguityFrontier:
-    """Scan a code slice (and optional enclosing context) into an `AmbiguityFrontier`."""
-    require(start_line >= 1, f"start_line must be >= 1, got {start_line}")
-    require(max_findings >= 1, f"max_findings must be >= 1, got {max_findings}")
-    norm_lang = normalize_language(language, file_path=file_path)
-    seen_keys: set[tuple[str, str]] = set()
-    slice_lines = _clean_source_lines(source_text, norm_lang)
-    unknowns = _scan_lines_for_unknowns(
-        slice_lines,
-        language=norm_lang,
-        file_path=file_path,
-        start_line=start_line,
-        domain=domain,
-        scope="slice",
-        seen_keys=seen_keys,
-        max_findings=max_findings,
-        id_offset=0,
-    )
-    remaining = max_findings - len(unknowns)
-    if enclosing_context and remaining > 0:
-        ctx_lines = _clean_source_lines(enclosing_context, norm_lang)
-        unknowns.extend(
-            _scan_lines_for_unknowns(
-                ctx_lines,
-                language=norm_lang,
-                file_path=file_path,
-                start_line=1,
-                domain=domain,
-                scope="enclosing_context",
-                seen_keys=seen_keys,
-                max_findings=remaining,
-                id_offset=len(unknowns),
-            )
+    def register(
+        self,
+        key: str,
+        extractor: AmbiguityExtractor,
+        *,
+        overwrite: bool = False,
+    ) -> None:
+        norm = key.strip().lower()
+        require(bool(norm), "extractor registration key must be non-empty")
+        require(
+            isinstance(extractor, AmbiguityExtractor),
+            f"extractor for {norm!r} must implement AmbiguityExtractor.extract(...)",
         )
-    return AmbiguityFrontier(
-        candidate_id=candidate_id,
-        domain=domain,
-        unknowns=unknowns,
-    )
+        if not overwrite:
+            require(norm not in self._extractors, f"extractor already registered for {norm!r}")
+        self._extractors[norm] = extractor
+
+    def get(self, key: str) -> AmbiguityExtractor:
+        norm = key.strip().lower()
+        if norm not in self._extractors:
+            raise DomainSdkError(
+                f"no ambiguity extractor registered for {norm!r}; "
+                f"available={sorted(self._extractors.keys())}"
+            )
+        return self._extractors[norm]
+
+    def registered_keys(self) -> tuple[str, ...]:
+        return tuple(sorted(self._extractors.keys()))
+
+    def extract_to_frontier(
+        self,
+        key: str,
+        artifact: str,
+        *,
+        candidate_id: str = "candidate",
+        anchor_prefix: str = "",
+        domain: str = "generic",
+        context: Mapping[str, Any] | None = None,
+    ) -> AmbiguityFrontier:
+        """Invoke a registered vertical extractor and wrap results in an `AmbiguityFrontier`."""
+        extractor = self.get(key)
+        unknowns = extractor.extract(
+            artifact,
+            anchor_prefix=anchor_prefix,
+            domain=domain,
+            context=context,
+        )
+        return AmbiguityFrontier(
+            candidate_id=candidate_id,
+            domain=domain,
+            unknowns=tuple(unknowns),
+        )
 
 
-def extract_code_ambiguities(
-    source_text: str,
-    language: str = "auto",
+_DEFAULT_EXTRACTOR_REGISTRY = AmbiguityExtractorRegistry()
+
+
+def register_ambiguity_extractor(
+    key: str,
+    extractor: AmbiguityExtractor,
     *,
-    file_path: str = "",
-    start_line: int = 1,
-    enclosing_context: str = "",
-    domain: str = "code",
-    candidate_id: str = "slice",
-    max_findings: int = 100,
-) -> dict[str, Any]:
-    """Deterministically extract open unknowns and pre-promotion gate preview from code."""
-    norm_lang = normalize_language(language, file_path=file_path)
-    frontier = scan_to_frontier(
-        source_text,
-        norm_lang,
-        candidate_id=candidate_id,
-        file_path=file_path,
-        start_line=start_line,
-        enclosing_context=enclosing_context,
-        domain=domain,
-        max_findings=max_findings,
-    )
-    gate = frontier.evaluate_promotion_gate(requested_tier=EpistemicTier.E1)
-    by_kind: dict[str, int] = {kind.value: 0 for kind in UnknownKind}
-    for u in frontier.all_unknowns():
-        by_kind[u.kind.value] += 1
-    return seal_document(
-        {
-            "by_kind": by_kind,
-            "candidate_id": frontier.candidate_id,
-            "counts": gate["counts"],
-            "domain": frontier.domain,
-            "file_path": file_path,
-            "language": norm_lang,
-            "lines_scanned": len(source_text.splitlines()),
-            "promotion_gate": gate,
-            "schema": OPEN_UNKNOWN_SCHEMA,
-            "start_line": start_line,
-            "unknowns": [u.to_dict() for u in frontier.all_unknowns()],
-        }
-    )
+    overwrite: bool = False,
+) -> None:
+    """Register a vertical-domain `AmbiguityExtractor` on the default process registry."""
+    _DEFAULT_EXTRACTOR_REGISTRY.register(key, extractor, overwrite=overwrite)
+
+
+def get_default_extractor_registry() -> AmbiguityExtractorRegistry:
+    """Return the process-wide domain-neutral `AmbiguityExtractorRegistry`."""
+    return _DEFAULT_EXTRACTOR_REGISTRY

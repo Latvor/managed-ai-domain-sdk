@@ -16,6 +16,7 @@ COVERAGE_SCHEMA = "domain-sdk-coverage/1"
 ATTENTION_SCHEMA = "domain-sdk-attention/1"
 GROWTH_BOUNDS_SCHEMA = "growth-bounds/1"
 OPEN_UNKNOWN_SCHEMA = "open-unknown/1"
+ECOSYSTEM_OWNERSHIP_SCHEMA = "ecosystem-ownership/1"
 SENSOR_BINDING_SCHEMA = "domain-sdk-sensor-binding/1"
 MANIFEST_AUDIT_SCHEMA = "domain-sdk-manifest-audit/1"
 SELF_CHECK_SCHEMA = "domain-sdk-self-check/1"
@@ -34,6 +35,27 @@ GENERAL_MAX_BATCH_SIZE = 10
 MAX_LENS_DIMENSIONS = 10
 MAX_NYQUIST_Q = 4
 ALLOWED_SCOUT_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high"})
+OWNERSHIP_ROLES: frozenset[str] = frozenset(
+    {
+        "horizontal_platform",
+        "vertical_domain",
+        "host_app",
+        "tooling",
+        "legacy_frozen",
+        "external_mirror",
+    }
+)
+_SCOPE_BOUNDARY_KEYS: frozenset[str] = frozenset(
+    {
+        "declared_summary",
+        "domain_id",
+        "forbidden_scope_tokens",
+        "owns_clis",
+        "owns_modalities",
+        "owns_schemas",
+        "role",
+    }
+)
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 PROHIBITED_SOLO_MODELS: frozenset[str] = frozenset(
@@ -233,3 +255,78 @@ class CoverageMeters:
             "stage5_hits": self.stage5_hits,
             "static_flags_open": self.static_flags_open,
         }
+
+
+def validate_ownership_metadata(manifest_doc: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate optional `ownership_role` and `scope_boundary` fields on a domain manifest.
+
+    Backward-compatible: returns ``declared=False, valid=True`` when both fields are omitted.
+    Fails closed via ``DomainSdkError`` when malformed or unknown roles are supplied.
+    """
+    role_raw = manifest_doc.get("ownership_role")
+    sb_raw = manifest_doc.get("scope_boundary")
+    if role_raw is None and sb_raw is None:
+        return {"declared": False, "ownership_role": None, "scope_boundary": None, "valid": True}
+
+    resolved_role: str | None = None
+    if role_raw is not None:
+        require(
+            isinstance(role_raw, str) and role_raw in OWNERSHIP_ROLES,
+            f"ownership_role must be one of {sorted(OWNERSHIP_ROLES)}, got {role_raw!r}",
+        )
+        assert isinstance(role_raw, str)
+        resolved_role = role_raw
+
+    resolved_sb: dict[str, Any] | None = None
+    if sb_raw is not None:
+        require(isinstance(sb_raw, Mapping), "scope_boundary must be a JSON object")
+        assert isinstance(sb_raw, Mapping)
+        unknown = set(sb_raw.keys()) - _SCOPE_BOUNDARY_KEYS
+        require(not unknown, f"unknown scope_boundary keys: {sorted(unknown)}")
+        sb_role = sb_raw.get("role", resolved_role)
+        require(
+            isinstance(sb_role, str) and sb_role in OWNERSHIP_ROLES,
+            f"scope_boundary.role must be one of {sorted(OWNERSHIP_ROLES)}",
+        )
+        assert isinstance(sb_role, str)
+        if resolved_role is not None:
+            require(
+                sb_role == resolved_role,
+                f"ownership_role ({resolved_role!r}) disagrees with scope_boundary.role "
+                f"({sb_role!r})",
+            )
+        domain_raw = sb_raw.get("domain_id")
+        if domain_raw is not None:
+            require(isinstance(domain_raw, str) and bool(domain_raw.strip()), "invalid domain_id")
+        summary_raw = sb_raw.get("declared_summary", "")
+        require(isinstance(summary_raw, str), "declared_summary must be a string")
+        normalized_lists: dict[str, list[str]] = {}
+        for key in ("forbidden_scope_tokens", "owns_clis", "owns_modalities", "owns_schemas"):
+            seq = sb_raw.get(key)
+            if seq is None:
+                normalized_lists[key] = []
+                continue
+            require(isinstance(seq, list), f"{key} must be a list of strings")
+            assert isinstance(seq, list)
+            clean_items: list[str] = []
+            for item in seq:
+                require(
+                    isinstance(item, str) and bool(item.strip()),
+                    f"{key} entries must be non-empty strings",
+                )
+                clean_items.append(item.strip())
+            normalized_lists[key] = list(dict.fromkeys(clean_items))
+        resolved_role = sb_role
+        resolved_sb = {
+            "declared_summary": summary_raw.strip(),
+            "domain_id": domain_raw.strip() if isinstance(domain_raw, str) else None,
+            "role": sb_role,
+            **normalized_lists,
+        }
+
+    return {
+        "declared": True,
+        "ownership_role": resolved_role,
+        "scope_boundary": resolved_sb,
+        "valid": True,
+    }

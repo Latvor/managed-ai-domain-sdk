@@ -18,6 +18,7 @@ from .types import (
     seal_document,
     sha256_bytes,
     strict_json_loads,
+    validate_ownership_metadata,
 )
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
@@ -227,6 +228,7 @@ def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
     has_graph_profile = (repo_root / "profiles" / "graph-profile.json").is_file() or (
         manifest_dir / "profiles" / "graph-profile.json"
     ).is_file()
+    ownership_meta = validate_ownership_metadata(dom)
 
     return seal_document(
         {
@@ -237,6 +239,7 @@ def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
             "entry_source_count": len(entry_ids_raw),
             "errors": errors,
             "manifest_relpath": manifest_path.relative_to(repo_root.resolve()).as_posix(),
+            "ownership_role": ownership_meta["ownership_role"],
             "passed": len(errors) == 0,
             "readiness": {
                 "broken_second_hop_pointers": broken_second_hop,
@@ -244,6 +247,7 @@ def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
                 "has_4stage_lifecycle": has_4stage,
                 "has_graph_profile": has_graph_profile,
                 "has_orientation_contract": has_orientation,
+                "has_ownership_metadata": bool(ownership_meta["declared"]),
                 "has_sensor_binding": has_sensor_binding,
                 "second_hop_pointer_count": second_hop_count,
             },
