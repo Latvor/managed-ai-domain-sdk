@@ -7,7 +7,9 @@
     "attention queue",
     "peer symmetry",
     "field conservation",
-    "sensor binding"
+    "sensor binding",
+    "open unknown",
+    "ambiguity frontier"
   ],
   "test_globs": [
     "tests/**"

@@ -238,6 +238,7 @@ def test_architectural_hygiene_stdlib_zero_cycles_no_window_and_tenant_agnostic(
         "argparse",
         "collections",
         "dataclasses",
+        "enum",
         "hashlib",
         "json",
         "math",

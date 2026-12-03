@@ -6,6 +6,8 @@ Subcommands:
     audit-conservation INPUT.json [--out FILE]
     compounding-cost INPUT.json [--out FILE]
     coverage-meters INPUT.json [--out FILE]
+    ambiguity-scan FILE [--language auto] [--start-line N] [--end-line N] [--out FILE]
+    promotion-gate INPUT.json [--requested-tier E1|E2|E3] [--out FILE]
     self-check [--out FILE]
 """
 
@@ -17,6 +19,16 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from .ambiguity import (
+    AmbiguityFrontier,
+    EpistemicTier,
+    OpenUnknown,
+    PromotionGateVerdict,
+    Resolvability,
+    UnknownKind,
+    UnknownStatus,
+    extract_code_ambiguities,
+)
 from .attention import (
     AttentionCandidate,
     CostFlowStep,
@@ -151,6 +163,54 @@ def run_coverage_meters(raw: dict[str, Any]) -> dict[str, Any]:
         min_anchors_pct=float(raw.get("min_anchors_pct", 100.0)),
         min_fresh_pct=float(raw.get("min_fresh_pct", 95.0)),
     )
+
+
+def run_ambiguity_scan(
+    source_path: Path,
+    *,
+    language: str = "auto",
+    start_line: int = 1,
+    end_line: int | None = None,
+    context_lines: int = 0,
+    domain: str = "code",
+    max_findings: int = 100,
+) -> dict[str, Any]:
+    """Scan a source file or line range for deterministic open unknowns."""
+    require(start_line >= 1, f"start_line must be >= 1, got {start_line}")
+    require(context_lines >= 0, f"context_lines must be >= 0, got {context_lines}")
+    text = source_path.read_text(encoding="utf-8", errors="replace")
+    all_lines = text.splitlines()
+    if end_line is not None:
+        require(end_line >= start_line, f"end_line ({end_line}) must be >= start_line")
+        slice_text = "\n".join(all_lines[start_line - 1 : end_line])
+        if context_lines > 0:
+            ctx_lo = max(0, start_line - 1 - context_lines)
+            ctx_hi = min(len(all_lines), end_line + context_lines)
+            ctx_text = "\n".join(all_lines[ctx_lo:ctx_hi])
+        else:
+            ctx_text = ""
+    else:
+        slice_text = "\n".join(all_lines[start_line - 1 :]) if start_line > 1 else text
+        ctx_text = ""
+    return extract_code_ambiguities(
+        slice_text,
+        language=language,
+        file_path=source_path.name,
+        start_line=start_line,
+        enclosing_context=ctx_text,
+        domain=domain,
+        candidate_id=source_path.name,
+        max_findings=max_findings,
+    )
+
+
+def run_promotion_gate(
+    raw: dict[str, Any], *, requested_tier: str | None = None
+) -> dict[str, Any]:
+    """Evaluate `open-unknown/1` pre-promotion gate over a JSON frontier specification."""
+    frontier = AmbiguityFrontier.from_dict(raw)
+    tier = requested_tier or str(raw.get("requested_tier", EpistemicTier.E1.value))
+    return frontier.evaluate_promotion_gate(requested_tier=tier)
 
 
 def _check_lifecycle_and_coverage() -> tuple[bool, bool, CalibratedScoutSpec]:
@@ -327,16 +387,61 @@ def _check_orientation_and_binding(scout: CalibratedScoutSpec) -> bool:
     )
 
 
+def _check_ambiguity_and_gate() -> bool:
+    scan = extract_code_ambiguities(
+        'cfg_val := os.Getenv("API_MODE")\nif cfg.EnableStrict { r.Use(authGuard) }\n',
+        language="go",
+        file_path="handler.go",
+    )
+    frontier = AmbiguityFrontier(candidate_id="self-check-candidate", domain="code")
+    frontier.add(
+        OpenUnknown(
+            unknown_id="u_repo",
+            kind=UnknownKind.hidden_guard_or_middleware,
+            resolvability=Resolvability.resolvable_in_repo,
+            question="Does middleware run on all routes?",
+            anchor="handler.go:2",
+        )
+    )
+    frontier.add(
+        OpenUnknown(
+            unknown_id="u_env",
+            kind=UnknownKind.external_config_or_env,
+            resolvability=Resolvability.irreducible_static_boundary,
+            question="What is API_MODE in production?",
+            anchor="handler.go:1",
+        )
+    )
+    blocked = frontier.evaluate_promotion_gate()
+    frontier.resolve(
+        "u_repo",
+        status=UnknownStatus.resolved_confirmed,
+        evidence="router.go:14 mounts authGuard on root group",
+        evidence_anchor="router.go:14",
+        hop_index=1,
+    )
+    bounded = frontier.evaluate_promotion_gate()
+    return (
+        scan["counts"]["total"] >= 2
+        and blocked["verdict"] == PromotionGateVerdict.BLOCK_UNRESOLVED_IN_REPO.value
+        and bounded["verdict"] == PromotionGateVerdict.PASS_BOUNDED_E2_E3.value
+        and bounded["max_allowed_epistemic_tier"] == EpistemicTier.E2.value
+        and len(bounded["bounded_uncertainty_attachments"]) == 1
+    )
+
+
 def run_self_check() -> tuple[int, dict[str, Any]]:
-    """Deterministic end-to-end invariant check across all 6 SDK modules."""
+    """Deterministic end-to-end invariant check across all SDK modules."""
     lifecycle_ok, coverage_ok, scout = _check_lifecycle_and_coverage()
     attention_ok = _check_attention_and_cost()
     binding_ok = _check_orientation_and_binding(scout)
-    all_ok = lifecycle_ok and coverage_ok and attention_ok and binding_ok
+    ambiguity_ok = _check_ambiguity_and_gate()
+    all_ok = lifecycle_ok and coverage_ok and attention_ok and binding_ok and ambiguity_ok
     doc = seal_document(
         {
             "all_passed": all_ok,
             "checks": {
+                "ambiguity_frontier_and_promotion_gate": ambiguity_ok,
                 "attention_symmetry_conservation_cost": attention_ok,
                 "coverage_o_delta_and_meters": coverage_ok,
                 "lifecycle_4stage_and_seams": lifecycle_ok,
@@ -348,7 +453,7 @@ def run_self_check() -> tuple[int, dict[str, Any]]:
     return (0 if all_ok else 1), doc
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="managed-ai-domain-sdk",
         description="Shared pure-stdlib Managed AI Domain SDK CLI.",
@@ -383,32 +488,93 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_cov.add_argument("input", help="JSON with anchor/chunk/flag/escalation counts")
     p_cov.add_argument("--out", help="optional JSON output path")
 
+    p_scan = sub.add_parser(
+        "ambiguity-scan",
+        help="deterministically scan a source file or line slice for open-unknown/1 ambiguities",
+    )
+    p_scan.add_argument("source_file", help="path to source file to scan")
+    p_scan.add_argument("--language", default="auto", help="language override or 'auto'")
+    p_scan.add_argument("--start-line", type=int, default=1, help="1-based start line")
+    p_scan.add_argument("--end-line", type=int, default=None, help="optional inclusive end line")
+    p_scan.add_argument(
+        "--context-lines", type=int, default=0, help="enclosing context lines around slice"
+    )
+    p_scan.add_argument("--domain", default="code", help="domain tag for extracted unknowns")
+    p_scan.add_argument("--max-findings", type=int, default=100, help="max unknowns to emit")
+    p_scan.add_argument(
+        "--fail-on-blockers",
+        action="store_true",
+        help="exit 1 if any resolvable_in_repo open unknown is detected",
+    )
+    p_scan.add_argument("--out", help="optional JSON output path")
+
+    p_gate = sub.add_parser(
+        "promotion-gate",
+        help="evaluate open-unknown/1 pre-promotion gate on a frontier JSON document",
+    )
+    p_gate.add_argument("input", help="JSON with candidate_id, domain, and unknowns[]")
+    p_gate.add_argument(
+        "--requested-tier",
+        choices=["E1", "E2", "E3"],
+        default=None,
+        help="override requested epistemic tier",
+    )
+    p_gate.add_argument("--out", help="optional JSON output path")
+
     p_chk = sub.add_parser(
         "self-check", help="run deterministic invariant self-check across all SDK modules"
     )
     p_chk.add_argument("--out", help="optional JSON output path")
+    return parser
 
-    args = parser.parse_args(argv)
-    try:
-        if args.command == "validate-domain":
-            doc = validate_domain_manifest(Path(args.repo_dir))
-            _emit(doc, args.out)
-            return 0 if doc["passed"] else 1
-        if args.command == "audit-symmetry":
-            _emit(run_audit_symmetry(_load_json(Path(args.input))), args.out)
-            return 0
-        if args.command == "audit-conservation":
-            _emit(run_audit_conservation(_load_json(Path(args.input))), args.out)
-            return 0
-        if args.command == "compounding-cost":
-            _emit(run_compounding_cost(_load_json(Path(args.input))), args.out)
-            return 0
-        if args.command == "coverage-meters":
-            _emit(run_coverage_meters(_load_json(Path(args.input))), args.out)
-            return 0
-        code, doc = run_self_check()
+
+def _dispatch(args: argparse.Namespace) -> int:
+    if args.command == "validate-domain":
+        doc = validate_domain_manifest(Path(args.repo_dir))
         _emit(doc, args.out)
-        return code
+        return 0 if doc["passed"] else 1
+    if args.command == "audit-symmetry":
+        _emit(run_audit_symmetry(_load_json(Path(args.input))), args.out)
+        return 0
+    if args.command == "audit-conservation":
+        _emit(run_audit_conservation(_load_json(Path(args.input))), args.out)
+        return 0
+    if args.command == "compounding-cost":
+        _emit(run_compounding_cost(_load_json(Path(args.input))), args.out)
+        return 0
+    if args.command == "coverage-meters":
+        _emit(run_coverage_meters(_load_json(Path(args.input))), args.out)
+        return 0
+    if args.command == "ambiguity-scan":
+        doc = run_ambiguity_scan(
+            Path(args.source_file),
+            language=args.language,
+            start_line=args.start_line,
+            end_line=args.end_line,
+            context_lines=args.context_lines,
+            domain=args.domain,
+            max_findings=args.max_findings,
+        )
+        _emit(doc, args.out)
+        if args.fail_on_blockers and doc["counts"]["open_resolvable_in_repo"] > 0:
+            return 1
+        return 0
+    if args.command == "promotion-gate":
+        doc = run_promotion_gate(
+            _load_json(Path(args.input)),
+            requested_tier=args.requested_tier,
+        )
+        _emit(doc, args.out)
+        return 0 if doc["allowed_to_promote"] else 1
+    code, doc = run_self_check()
+    _emit(doc, args.out)
+    return code
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
+    try:
+        return _dispatch(args)
     except (DomainSdkError, ValueError, KeyError, TypeError, OSError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 2
