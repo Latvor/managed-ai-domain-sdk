@@ -1,0 +1,233 @@
+"""Pure-leaf immutable types, schema constants, and strict JSON/hashing primitives."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+LIFECYCLE_SCHEMA = "domain-sdk-lifecycle/1"
+COVERAGE_SCHEMA = "domain-sdk-coverage/1"
+ATTENTION_SCHEMA = "domain-sdk-attention/1"
+SENSOR_BINDING_SCHEMA = "domain-sdk-sensor-binding/1"
+MANIFEST_AUDIT_SCHEMA = "domain-sdk-manifest-audit/1"
+SELF_CHECK_SCHEMA = "domain-sdk-self-check/1"
+
+DOMAIN_FORMAT = "managed-ai-domain/1"
+CATALOGUE_FORMAT = "managed-ai-source-catalogue/1"
+CLUSTER_ORIENTATION_CUE_SCHEMA = "cluster-orientation-cue/1"
+ORIENTATION_RECEIPT_SCHEMA = "orientation-receipt/1"
+SENSOR_REGISTRY_FORMAT = "sensor-registry/1"
+CALIBRATED_SCOUT_TIER = "tier2_calibrated_scout"
+
+DEFAULT_MAX_CHUNK_BYTES = 12288
+DEFAULT_OVERLAP_BYTES = 1024
+CODE_MAX_BATCH_SIZE = 5
+GENERAL_MAX_BATCH_SIZE = 10
+MAX_LENS_DIMENSIONS = 10
+MAX_NYQUIST_Q = 4
+ALLOWED_SCOUT_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high"})
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}\Z")
+
+PROHIBITED_SOLO_MODELS: frozenset[str] = frozenset(
+    {
+        "flash_lite",
+        "flash-lite",
+        "gemini-2.0-flash-lite",
+        "gemini-2.5-flash-lite",
+    }
+)
+
+ALLOWED_MECHANISMS: frozenset[str] = frozenset(
+    {
+        "A_direct_triad",
+        "A_direct_triad_with_repo_invariants",
+        "mechanism_a",
+    }
+)
+
+CREATE_NO_WINDOW: int = (
+    getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
+)
+
+
+class DomainSdkError(ValueError):
+    """Raised when a domain contract, manifest pin, or invariant check fails."""
+
+
+def require(condition: bool, message: str) -> None:
+    """Assert an invariant unconditionally (never stripped under python -O)."""
+    if not condition:
+        raise DomainSdkError(message)
+
+
+def sha256_bytes(data: bytes) -> str:
+    """Lowercase hex SHA-256 digest of raw bytes."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_text(text: str) -> str:
+    """Lowercase hex SHA-256 digest of UTF-8 encoded text."""
+    return sha256_bytes(text.encode("utf-8"))
+
+
+def _unique_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise DomainSdkError(f"duplicate JSON key: {key!r}")
+        out[key] = value
+    return out
+
+
+def _reject_non_finite(token: str) -> Any:
+    raise DomainSdkError(f"non-finite JSON constant not allowed: {token!r}")
+
+
+def strict_json_loads(
+    raw: bytes | str,
+    *,
+    label: str = "JSON",
+    require_object: bool = True,
+) -> dict[str, Any]:
+    """Decode strict UTF-8 JSON refusing duplicate keys and NaN/Infinity."""
+    if isinstance(raw, bytes):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise DomainSdkError(f"{label}: invalid UTF-8 ({exc})") from exc
+    else:
+        text = raw
+    try:
+        parsed: Any = json.loads(
+            text,
+            object_pairs_hook=_unique_object_pairs,
+            parse_constant=_reject_non_finite,
+        )
+    except json.JSONDecodeError as exc:
+        raise DomainSdkError(f"{label}: invalid JSON ({exc})") from exc
+    if require_object and not isinstance(parsed, dict):
+        raise DomainSdkError(f"{label}: expected a top-level JSON object")
+    if not isinstance(parsed, dict):
+        raise DomainSdkError(f"{label}: expected a JSON object")
+    return parsed
+
+
+def strict_json_dumps(doc: Mapping[str, Any], *, indent: int | None = 2) -> str:
+    """Deterministic sorted-key JSON serialization disallowing NaN/Infinity."""
+    return json.dumps(doc, sort_keys=True, indent=indent, allow_nan=False)
+
+
+def seal_document(doc: Mapping[str, Any]) -> dict[str, Any]:
+    """Attach canonical content_sha256 over the sorted compact JSON representation."""
+    payload = {k: v for k, v in doc.items() if k != "content_sha256"}
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
+    sealed = dict(payload)
+    sealed["content_sha256"] = sha256_bytes(canonical)
+    return sealed
+
+
+@dataclass(frozen=True)
+class CalibratedScoutSpec:
+    """Runtime-launchable calibrated Tier-2 scout bound to a P2 calibration receipt."""
+
+    model_id: str
+    effort: str
+    calibration_receipt_sha: str
+    scout_tier: str = CALIBRATED_SCOUT_TIER
+
+    def validate(self) -> None:
+        require(
+            self.scout_tier == CALIBRATED_SCOUT_TIER,
+            f"scout_tier must be {CALIBRATED_SCOUT_TIER!r}, got {self.scout_tier!r}",
+        )
+        norm_model = self.model_id.strip().lower()
+        require(
+            bool(norm_model)
+            and norm_model not in PROHIBITED_SOLO_MODELS
+            and "flash_lite" not in norm_model
+            and "flash-lite" not in norm_model,
+            f"model_id {self.model_id!r} is prohibited for solo attestation; "
+            f"supply a runtime-launchable {CALIBRATED_SCOUT_TIER} model",
+        )
+        require(
+            self.effort.strip().lower() in ALLOWED_SCOUT_EFFORTS,
+            f"effort {self.effort!r} must be one of {sorted(ALLOWED_SCOUT_EFFORTS)}",
+        )
+        require(
+            bool(_SHA256_HEX_RE.match(self.calibration_receipt_sha)),
+            "calibration_receipt_sha must be a 64-character lowercase hex digest of a P2 receipt",
+        )
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "calibration_receipt_sha": self.calibration_receipt_sha,
+            "effort": self.effort.strip().lower(),
+            "model_id": self.model_id.strip(),
+            "scout_tier": self.scout_tier,
+        }
+
+
+@dataclass(frozen=True)
+class AttestationKey:
+    """Content-addressed incremental attestation key for Tier 0/1/2 coverage."""
+
+    anchor_id: str
+    chunk_index: int
+    chunk_blob_hash: str
+    interface_slice_sha256: str
+    sensor_version: str
+    policy_context_sha: str
+
+    def digest(self) -> str:
+        raw = "|".join(
+            (
+                self.anchor_id,
+                str(self.chunk_index),
+                self.chunk_blob_hash,
+                self.interface_slice_sha256,
+                self.sensor_version,
+                self.policy_context_sha,
+            )
+        ).encode("utf-8")
+        return sha256_bytes(raw)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "anchor_id": self.anchor_id,
+            "chunk_blob_hash": self.chunk_blob_hash,
+            "chunk_index": self.chunk_index,
+            "interface_slice_sha256": self.interface_slice_sha256,
+            "key_sha256": self.digest(),
+            "policy_context_sha": self.policy_context_sha,
+            "sensor_version": self.sensor_version,
+        }
+
+
+@dataclass(frozen=True)
+class CoverageMeters:
+    """Universal 5-meter 'Ingestion Done' coverage snapshot."""
+
+    anchors_pct: float
+    static_flags_open: int
+    stage5_hits: int
+    attestations_fresh_pct: float
+    escalations_open: int
+    ingestion_done: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "anchors_pct": round(self.anchors_pct, 4),
+            "attestations_fresh_pct": round(self.attestations_fresh_pct, 4),
+            "escalations_open": self.escalations_open,
+            "ingestion_done": self.ingestion_done,
+            "stage5_hits": self.stage5_hits,
+            "static_flags_open": self.static_flags_open,
+        }

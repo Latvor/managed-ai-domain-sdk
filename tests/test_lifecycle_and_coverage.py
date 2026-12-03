@@ -1,0 +1,280 @@
+"""Tests for lifecycle.py and coverage.py: 4-stage lifecycle, seams, chunking, scout policy."""
+
+from __future__ import annotations
+
+import pytest
+
+from managed_ai_domain_sdk import (
+    CALIBRATED_SCOUT_TIER,
+    LIFECYCLE_STAGES,
+    AttestationKey,
+    CalibratedScoutSpec,
+    CoverageTarget,
+    DomainSdkError,
+    FocusedLensSpec,
+    SeamOwnershipSpec,
+    chunk_blob,
+    compute_coverage_meters,
+    decide_compass_composition_mode,
+    plan_incremental_coverage,
+    sha256_text,
+    validate_lifecycle_plan,
+    validate_tier1_policy,
+    verify_chunk_coverage,
+)
+
+
+def _calibrated_scout(model_id: str = "gpt-6.2-sol", effort: str = "low") -> CalibratedScoutSpec:
+    return CalibratedScoutSpec(
+        scout_tier=CALIBRATED_SCOUT_TIER,
+        model_id=model_id,
+        effort=effort,
+        calibration_receipt_sha="a" * 64,
+    )
+
+
+def test_lifecycle_4stage_exact_order_and_single_domain() -> None:
+    res = validate_lifecycle_plan(
+        domain_id="writing",
+        stages=LIFECYCLE_STAGES,
+        lenses=[
+            FocusedLensSpec("l1", "ingest", ("cadence",), "writing"),
+            FocusedLensSpec("l2", "probe-and-enrich", ("claim_honesty", "register"), "writing"),
+        ],
+    )
+    assert res["valid"] is True
+    assert res["stages"] == list(LIFECYCLE_STAGES)
+    assert res["composition"]["composition_mode"] == "single_cluster_orientation"
+    assert res["composition"]["branch_and_rejoin"] is False
+
+
+def test_lifecycle_rejects_wrong_stage_order() -> None:
+    with pytest.raises(DomainSdkError, match="exact 4-stage order"):
+        validate_lifecycle_plan(
+            domain_id="writing",
+            stages=("ingest", "validate-and-settle", "probe-and-enrich", "predict-and-recompose"),
+            lenses=[FocusedLensSpec("l1", "ingest", ("a",), "writing")],
+        )
+
+
+def test_focused_lens_refuses_monolithic_checklist_over_10_axes() -> None:
+    axes = tuple(f"axis_{i}" for i in range(11))
+    with pytest.raises(DomainSdkError, match="monolithic checklists"):
+        validate_lifecycle_plan(
+            domain_id="writing",
+            stages=LIFECYCLE_STAGES,
+            lenses=[FocusedLensSpec("mono", "probe-and-enrich", axes, "writing")],
+        )
+
+
+def test_focused_lens_rejects_duplicate_dimensions_and_unknown_stage() -> None:
+    with pytest.raises(DomainSdkError, match="duplicate dimensions"):
+        FocusedLensSpec("l1", "ingest", ("a", "a"), "writing").validate()
+    with pytest.raises(DomainSdkError, match="stage"):
+        FocusedLensSpec("l1", "bad-stage", ("a",), "writing").validate()
+
+
+@pytest.mark.parametrize(
+    "domains,entry_bytes,phi_g,expected_mode,expected_branch",
+    [
+        ([], 0, 0.0, "none_within_cluster", False),
+        (["writing"], 12_000, 0.10, "single_cluster_orientation", False),
+        (["writing", "products"], 24_000, 0.20, "mode_1_single_agent_composed_orientation", False),
+        (["writing", "products"], 52_000, 0.20, "mode_2_compass_branch_and_rejoin", True),
+        (["writing", "products"], 20_000, 0.40, "mode_2_compass_branch_and_rejoin", True),
+        (
+            ["writing", "products", "business"],
+            10_000,
+            0.10,
+            "mode_2_compass_branch_and_rejoin",
+            True,
+        ),
+    ],
+)
+def test_compass_composition_mode_selection(
+    domains: list[str],
+    entry_bytes: int,
+    phi_g: float,
+    expected_mode: str,
+    expected_branch: bool,
+) -> None:
+    out = decide_compass_composition_mode(
+        crossed_domains=domains,
+        composed_entry_bytes=entry_bytes,
+        max_phi_g=phi_g,
+    )
+    assert out["composition_mode"] == expected_mode
+    assert out["branch_and_rejoin"] is expected_branch
+
+
+def test_seam_ownership_enforces_one_owner_per_variable_and_requires_seam_on_overlap() -> None:
+    lenses = [FocusedLensSpec("l1", "probe-and-enrich", ("access_mode",), "products")]
+    with pytest.raises(DomainSdkError, match="explicit SeamOwnershipSpec"):
+        validate_lifecycle_plan(
+            domain_id="products",
+            stages=LIFECYCLE_STAGES,
+            lenses=lenses,
+            seams=[],
+            crossed_domains=("products", "writing"),
+        )
+
+    dup_seams = [
+        SeamOwnershipSpec("access_mode", "products", ("writing",), "policy/1"),
+        SeamOwnershipSpec("access_mode", "business", ("writing",), "policy/2"),
+    ]
+    with pytest.raises(DomainSdkError, match="already owned"):
+        validate_lifecycle_plan(
+            domain_id="products",
+            stages=LIFECYCLE_STAGES,
+            lenses=lenses,
+            seams=dup_seams,
+            crossed_domains=("products", "writing"),
+        )
+
+    with pytest.raises(DomainSdkError, match="cannot also be a consumer"):
+        SeamOwnershipSpec("x", "products", ("products",), "c/1").validate()
+
+
+def test_chunk_blob_no_middle_truncation_over_12kb_and_utf8_safety() -> None:
+    lines = [f"line_{i:04d} padding_text_0123456789abcdef\n" for i in range(900)]
+    lines[450] = "line_0450 CRITICAL_MIDDLE_SPAN_WITNESS\n"
+    blob = "".join(lines)
+    raw = blob.encode("utf-8")
+    assert len(raw) > 30_000
+
+    chunks = chunk_blob(blob, max_chunk_bytes=12288, overlap_bytes=1024)
+    assert len(chunks) >= 3
+    assert verify_chunk_coverage(chunks, len(raw)) is True
+    assert any("CRITICAL_MIDDLE_SPAN_WITNESS" in c.text for c in chunks)
+    for prev, cur in zip(chunks, chunks[1:], strict=False):
+        assert cur.start_byte < prev.end_byte
+
+    unicode_blob = "section \u2014 detail \u2063 end\n" * 500
+    u_chunks = chunk_blob(unicode_blob, max_chunk_bytes=4096, overlap_bytes=512)
+    assert verify_chunk_coverage(u_chunks, len(unicode_blob.encode("utf-8"))) is True
+    assert all("\ufffd" not in c.text for c in u_chunks)
+
+
+@pytest.mark.parametrize(
+    "model_id,effort",
+    [
+        ("gpt-6.2-sol", "low"),
+        ("terra", "medium"),
+        ("terra-medium", "medium"),
+        ("gpt-6.2-sol", "medium"),
+    ],
+)
+def test_runtime_launchable_calibrated_scouts_accepted(model_id: str, effort: str) -> None:
+    scout = _calibrated_scout(model_id=model_id, effort=effort)
+    validate_tier1_policy(
+        domain="code",
+        scout=scout,
+        mechanism="A_direct_triad_with_repo_invariants",
+        batch_size=5,
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_model",
+    ["flash_lite", "flash-lite", "gemini-2.0-flash-lite", "gemini-2.5-flash-lite", ""],
+)
+def test_calibrated_scout_rejects_prohibited_solo_models(bad_model: str) -> None:
+    with pytest.raises(DomainSdkError, match="prohibited"):
+        _calibrated_scout(model_id=bad_model).validate()
+
+
+def test_calibrated_scout_rejects_wrong_tier_bad_effort_and_missing_receipt() -> None:
+    with pytest.raises(DomainSdkError, match="scout_tier"):
+        CalibratedScoutSpec(
+            scout_tier="uncalibrated_tier",
+            model_id="gpt-6.2-sol",
+            effort="low",
+            calibration_receipt_sha="a" * 64,
+        ).validate()
+
+    with pytest.raises(DomainSdkError, match="effort"):
+        CalibratedScoutSpec(
+            scout_tier=CALIBRATED_SCOUT_TIER,
+            model_id="gpt-6.2-sol",
+            effort="extreme",
+            calibration_receipt_sha="a" * 64,
+        ).validate()
+
+    with pytest.raises(DomainSdkError, match="calibration_receipt_sha"):
+        CalibratedScoutSpec(
+            scout_tier=CALIBRATED_SCOUT_TIER,
+            model_id="gpt-6.2-sol",
+            effort="low",
+            calibration_receipt_sha="not-a-sha",
+        ).validate()
+
+    with pytest.raises(DomainSdkError, match="code batch_size"):
+        validate_tier1_policy(
+            domain="code",
+            scout=_calibrated_scout(),
+            mechanism="A_direct_triad",
+            batch_size=6,
+        )
+
+    with pytest.raises(DomainSdkError, match="Mechanism A"):
+        validate_tier1_policy(
+            domain="writing",
+            scout=_calibrated_scout(),
+            mechanism="summary_compressed_b",
+            batch_size=5,
+        )
+
+
+def test_incremental_coverage_o_delta_and_five_ingestion_done_meters() -> None:
+    targets = [
+        CoverageTarget(f"m{i}.go", f"package p\nfunc F{i}() {{}}\n", "code", "slice1")
+        for i in range(10)
+    ]
+    cached = {
+        AttestationKey(t.anchor_id, 0, sha256_text(t.content), "slice1", "v1", "pol1").digest()
+        for t in targets[:9]
+    }
+    plan = plan_incremental_coverage(
+        targets,
+        cached,
+        sensor_version="v1",
+        policy_context_sha="pol1",
+        domain="code",
+        scout=_calibrated_scout("terra-medium", "medium"),
+    )
+    assert plan["delta_chunks"] == 1
+    assert plan["total_chunks"] == 10
+    assert plan["meters"]["anchors_pct"] == 100.0
+    assert plan["meters"]["attestations_fresh_pct"] == 90.0
+    assert plan["meters"]["ingestion_done"] is False
+    assert plan["policy"]["scout"]["model_id"] == "terra-medium"
+
+    done_doc = compute_coverage_meters(
+        total_anchors=10,
+        indexed_anchors=10,
+        static_flags_open=0,
+        stage5_hits=0,
+        total_chunks=20,
+        fresh_chunks=20,
+        escalations_open=0,
+    )
+    assert done_doc["meters"]["ingestion_done"] is True
+    assert set(done_doc["meters"].keys()) == {
+        "anchors_pct",
+        "static_flags_open",
+        "stage5_hits",
+        "attestations_fresh_pct",
+        "escalations_open",
+        "ingestion_done",
+    }
+
+    blocked = compute_coverage_meters(
+        total_anchors=10,
+        indexed_anchors=10,
+        static_flags_open=0,
+        stage5_hits=1,
+        total_chunks=20,
+        fresh_chunks=20,
+        escalations_open=0,
+    )
+    assert blocked["meters"]["ingestion_done"] is False

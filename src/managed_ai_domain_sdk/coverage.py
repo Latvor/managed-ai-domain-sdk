@@ -1,0 +1,312 @@
+"""Universal Tier 0 / 1 / 2 incremental O(delta) coverage state machine and 5 coverage meters."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from .types import (
+    ALLOWED_MECHANISMS,
+    CODE_MAX_BATCH_SIZE,
+    COVERAGE_SCHEMA,
+    DEFAULT_MAX_CHUNK_BYTES,
+    DEFAULT_OVERLAP_BYTES,
+    GENERAL_MAX_BATCH_SIZE,
+    AttestationKey,
+    CalibratedScoutSpec,
+    CoverageMeters,
+    require,
+    seal_document,
+    sha256_bytes,
+)
+
+
+@dataclass(frozen=True)
+class BlobChunk:
+    """One contiguous, UTF-8-safe, content-addressed byte span."""
+
+    chunk_index: int
+    start_byte: int
+    end_byte: int
+    chunk_blob_hash: str
+    text: str
+
+
+@dataclass(frozen=True)
+class CoverageTarget:
+    """One addressable domain artifact submitted to incremental O(delta) coverage."""
+
+    anchor_id: str
+    content: str
+    domain: str
+    interface_slice_sha256: str = ""
+
+
+def _align_utf8(raw: bytes, offset: int, *, forward: bool) -> int:
+    n = len(raw)
+    pos = max(0, min(n, offset))
+    if forward:
+        while pos < n and (raw[pos] & 0xC0) == 0x80:
+            pos += 1
+    else:
+        while pos > 0 and (raw[pos] & 0xC0) == 0x80:
+            pos -= 1
+    return pos
+
+
+def chunk_blob(
+    content: str | bytes,
+    *,
+    max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
+    overlap_bytes: int = DEFAULT_OVERLAP_BYTES,
+) -> list[BlobChunk]:
+    """Split >12 KB blobs into contiguous overlapping UTF-8 chunks (No-Middle-Truncation Law)."""
+    require(
+        64 <= max_chunk_bytes <= DEFAULT_MAX_CHUNK_BYTES, "max_chunk_bytes must be in [64, 12288]"
+    )
+    require(
+        0 <= overlap_bytes < max_chunk_bytes,
+        "overlap_bytes must satisfy 0 <= overlap < max_chunk_bytes",
+    )
+
+    raw = content.encode("utf-8") if isinstance(content, str) else content
+    total = len(raw)
+    if total <= max_chunk_bytes:
+        return [
+            BlobChunk(
+                chunk_index=0,
+                start_byte=0,
+                end_byte=total,
+                chunk_blob_hash=sha256_bytes(raw),
+                text=raw.decode("utf-8", errors="replace"),
+            )
+        ]
+
+    chunks: list[BlobChunk] = []
+    start = 0
+    idx = 0
+    while start < total:
+        hard_end = min(total, start + max_chunk_bytes)
+        if hard_end < total:
+            aligned = _align_utf8(raw, hard_end, forward=False)
+            nl = raw.rfind(b"\n", start + max_chunk_bytes // 2, aligned)
+            end = (nl + 1) if nl != -1 else aligned
+            if end <= start:
+                end = _align_utf8(raw, hard_end, forward=True)
+        else:
+            end = total
+        span = raw[start:end]
+        chunks.append(
+            BlobChunk(
+                chunk_index=idx,
+                start_byte=start,
+                end_byte=end,
+                chunk_blob_hash=sha256_bytes(span),
+                text=span.decode("utf-8", errors="replace"),
+            )
+        )
+        if end >= total:
+            break
+        nxt = _align_utf8(raw, max(start + 1, end - overlap_bytes), forward=False)
+        start = nxt if nxt > start else end
+        idx += 1
+    return chunks
+
+
+def verify_chunk_coverage(chunks: Sequence[BlobChunk], total_bytes: int) -> bool:
+    """Return True iff chunks cover [0, total_bytes) contiguously with zero excised middle spans."""
+    if not chunks:
+        return total_bytes == 0
+    if chunks[0].start_byte != 0 or chunks[-1].end_byte != total_bytes:
+        return False
+    covered = chunks[0].end_byte
+    for prev, cur in zip(chunks, chunks[1:], strict=False):
+        if cur.start_byte > prev.end_byte:
+            return False
+        if cur.end_byte <= prev.end_byte and total_bytes > 0:
+            return False
+        covered = max(covered, cur.end_byte)
+    return covered == total_bytes
+
+
+def validate_tier1_policy(
+    *,
+    domain: str,
+    scout: CalibratedScoutSpec,
+    mechanism: str,
+    batch_size: int,
+) -> None:
+    """Enforce calibrated runtime-launchable scout tier, Mechanism A, and Batch-Density Law."""
+    scout.validate()
+    require(
+        mechanism in ALLOWED_MECHANISMS,
+        f"mechanism {mechanism!r} must be an allowed Mechanism A contract",
+    )
+    norm_dom = domain.strip().lower()
+    if norm_dom == "code":
+        require(
+            1 <= batch_size <= CODE_MAX_BATCH_SIZE,
+            f"code batch_size must be in [1, {CODE_MAX_BATCH_SIZE}]",
+        )
+    else:
+        require(
+            1 <= batch_size <= GENERAL_MAX_BATCH_SIZE,
+            f"{norm_dom} batch_size must be in [1, {GENERAL_MAX_BATCH_SIZE}]",
+        )
+
+
+def compute_coverage_meters(
+    *,
+    total_anchors: int,
+    indexed_anchors: int,
+    static_flags_open: int,
+    stage5_hits: int,
+    total_chunks: int,
+    fresh_chunks: int,
+    escalations_open: int,
+    min_anchors_pct: float = 100.0,
+    min_fresh_pct: float = 95.0,
+) -> dict[str, Any]:
+    """Compute the 5 universal 'Ingestion Done' coverage meters in `domain-sdk-coverage/1`."""
+    require(total_anchors >= 0 and 0 <= indexed_anchors <= total_anchors, "invalid anchor counts")
+    require(total_chunks >= 0 and 0 <= fresh_chunks <= total_chunks, "invalid chunk counts")
+    require(
+        static_flags_open >= 0 and stage5_hits >= 0 and escalations_open >= 0, "counts must be >= 0"
+    )
+
+    anchors_pct = 100.0 if total_anchors == 0 else (100.0 * indexed_anchors / total_anchors)
+    fresh_pct = 100.0 if total_chunks == 0 else (100.0 * fresh_chunks / total_chunks)
+    done = (
+        anchors_pct >= min_anchors_pct
+        and fresh_pct >= min_fresh_pct
+        and static_flags_open == 0
+        and stage5_hits == 0
+        and escalations_open == 0
+    )
+    meters = CoverageMeters(
+        anchors_pct=anchors_pct,
+        static_flags_open=static_flags_open,
+        stage5_hits=stage5_hits,
+        attestations_fresh_pct=fresh_pct,
+        escalations_open=escalations_open,
+        ingestion_done=done,
+    )
+    return seal_document(
+        {
+            "meters": meters.to_dict(),
+            "schema": COVERAGE_SCHEMA,
+            "thresholds": {
+                "min_anchors_pct": min_anchors_pct,
+                "min_fresh_pct": min_fresh_pct,
+            },
+            "totals": {
+                "fresh_chunks": fresh_chunks,
+                "indexed_anchors": indexed_anchors,
+                "total_anchors": total_anchors,
+                "total_chunks": total_chunks,
+            },
+        }
+    )
+
+
+def plan_incremental_coverage(
+    targets: Sequence[CoverageTarget],
+    cached_key_digests: Mapping[str, Any] | set[str] | frozenset[str],
+    *,
+    sensor_version: str,
+    policy_context_sha: str,
+    domain: str,
+    scout: CalibratedScoutSpec,
+    mechanism: str = "A_direct_triad_with_repo_invariants",
+    batch_size: int | None = None,
+    max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
+    overlap_bytes: int = DEFAULT_OVERLAP_BYTES,
+    static_flags_open: int = 0,
+    stage5_hits: int = 0,
+    escalations_open: int = 0,
+) -> dict[str, Any]:
+    """Build an O(delta) chunked coverage plan plus the 5 universal Ingestion-Done meters."""
+    norm_dom = domain.strip().lower()
+    eff_batch = (
+        batch_size
+        if batch_size is not None
+        else (CODE_MAX_BATCH_SIZE if norm_dom == "code" else GENERAL_MAX_BATCH_SIZE)
+    )
+    validate_tier1_policy(domain=norm_dom, scout=scout, mechanism=mechanism, batch_size=eff_batch)
+    cached_set = (
+        set(cached_key_digests.keys())
+        if isinstance(cached_key_digests, Mapping)
+        else set(cached_key_digests)
+    )
+
+    total_chunks = 0
+    fresh_chunks = 0
+    delta_items: list[dict[str, Any]] = []
+    for target in targets:
+        raw_len = len(target.content.encode("utf-8"))
+        chunks = chunk_blob(
+            target.content, max_chunk_bytes=max_chunk_bytes, overlap_bytes=overlap_bytes
+        )
+        require(verify_chunk_coverage(chunks, raw_len), f"{target.anchor_id}: chunk coverage gap")
+        for ch in chunks:
+            total_chunks += 1
+            key = AttestationKey(
+                anchor_id=target.anchor_id,
+                chunk_index=ch.chunk_index,
+                chunk_blob_hash=ch.chunk_blob_hash,
+                interface_slice_sha256=target.interface_slice_sha256,
+                sensor_version=sensor_version,
+                policy_context_sha=policy_context_sha,
+            )
+            if key.digest() in cached_set:
+                fresh_chunks += 1
+            else:
+                delta_items.append(
+                    {
+                        "attestation_key": key.to_dict(),
+                        "byte_span": [ch.start_byte, ch.end_byte],
+                        "domain": target.domain,
+                    }
+                )
+
+    scout_dict = scout.to_dict()
+    batches = [
+        {
+            "batch_index": idx // eff_batch,
+            "item_count": len(delta_items[idx : idx + eff_batch]),
+            "items": delta_items[idx : idx + eff_batch],
+            "mechanism": mechanism,
+            "scout": scout_dict,
+        }
+        for idx in range(0, len(delta_items), eff_batch)
+    ]
+    meter_doc = compute_coverage_meters(
+        total_anchors=len(targets),
+        indexed_anchors=len(targets),
+        static_flags_open=static_flags_open,
+        stage5_hits=stage5_hits,
+        total_chunks=total_chunks,
+        fresh_chunks=fresh_chunks,
+        escalations_open=escalations_open,
+    )
+    return seal_document(
+        {
+            "batches": batches,
+            "delta_chunks": len(delta_items),
+            "meters": meter_doc["meters"],
+            "policy": {
+                "batch_size": eff_batch,
+                "domain": norm_dom,
+                "max_chunk_bytes": max_chunk_bytes,
+                "mechanism": mechanism,
+                "no_middle_truncation": True,
+                "overlap_bytes": overlap_bytes,
+                "policy_context_sha": policy_context_sha,
+                "scout": scout_dict,
+                "sensor_version": sensor_version,
+            },
+            "schema": COVERAGE_SCHEMA,
+            "total_chunks": total_chunks,
+        }
+    )

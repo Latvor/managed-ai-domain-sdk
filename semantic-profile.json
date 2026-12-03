@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "domain_vocabulary": [
+    "domain manifest",
+    "lifecycle stage",
+    "incremental coverage",
+    "attention queue",
+    "peer symmetry",
+    "field conservation",
+    "sensor binding"
+  ],
+  "test_globs": [
+    "tests/**"
+  ],
+  "budgets": {
+    "max_hotspot_score": 400.0,
+    "max_prod_fn_loc": 120,
+    "max_blanket_suppressions": 0,
+    "max_scc_count": 0,
+    "max_bypass_count": 0,
+    "max_smeared_write_count": 0,
+    "max_phantom_coupling_count": 10
+  }
+}

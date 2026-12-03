@@ -1,0 +1,34 @@
+# managed-ai-domain-sdk
+
+Thin, pure standard-library shared SDK for Managed AI domain repositories (`ai-system-building`, `research`, `products`, `writing`, `presentation`, `media`, `business`). Composes published runtime, graph, and profiling contracts without duplicating their implementations.
+
+## Architecture
+
+Every domain-facing capability lives in one focused, acyclic module over the pure-leaf `types.py` contract layer:
+
+| Module | Contract / Schema | Responsibility |
+| --- | --- | --- |
+| `types.py` | Core schemas & strict JSON | Immutable dataclasses, strict duplicate-key & finite-JSON parsing, canonical SHA-256 sealing. |
+| `manifest.py` | `managed-ai-domain/1`, `cluster-orientation-cue/1`, `orientation-receipt/1` | Verifies `domain.json` + `catalogue.json` byte/SHA-256 pins, `entry_sources` and 2nd-hop practice pointers, orientation cues/receipts, and domain upgrade readiness. |
+| `lifecycle.py` | `domain-sdk-lifecycle/1` | Enforces the 4-stage continuous graph-coupled lifecycle (`ingest -> probe-and-enrich -> predict-and-recompose -> validate-and-settle`), focused single-dimension lenses (`<= 10` axes), Compass branch-and-rejoin routing on overlap, and single-owner `A ⊕ B` seam contracts. |
+| `coverage.py` | `domain-sdk-coverage/1` | Universal Tier 0 / 1 / 2 incremental $O(\Delta)$ coverage state machine: content-addressed keys, `> 12 KB` No-Middle-Truncation contiguous chunking, `<= 5`/batch Code cap, runtime-launchable calibrated scout tier (`tier2_calibrated_scout` with explicit `model_id`, `effort`, and `calibration_receipt_sha`, rejecting uncalibrated or solo `flash_lite`), and the 5 universal "Ingestion Done" meters. |
+| `attention.py` | `domain-sdk-attention/1` | Strictly separate orthogonal `(R_known, U_graph)` attention queues, domain-agnostic Jaccard peer-group sibling-symmetry incidence matrix, generic `T -> T` field/claim conservation auditor, and end-to-end compounding cost-flow (`f_daily * cost_step`). |
+| `sensor_binding.py` | `domain-sdk-sensor-binding/1` | Shared recursive sensor-discovery binding composing sibling `profiling.py sensor-discovery` (`plan-delta`, `nyquist-gate`, `harvest-collisions`, `register-sensor`) with Corollary 8.1 Nyquist $q \le 4$ calibration and `C_fidelity` open residuals. |
+| `cli.py` | `python -m managed_ai_domain_sdk` | Command-line entrypoint (`validate-domain`, `audit-symmetry`, `audit-conservation`, `compounding-cost`, `coverage-meters`, `self-check`) exiting `0` on pass or `2` on invalid input. |
+
+## Usage
+
+```bash
+python -B -m managed_ai_domain_sdk self-check
+python -B -m managed_ai_domain_sdk validate-domain PATH_TO_DOMAIN_REPO
+python -B -m managed_ai_domain_sdk audit-symmetry SYMMETRY_INPUT.json
+python -B -m managed_ai_domain_sdk audit-conservation CONSERVATION_INPUT.json
+python -B -m managed_ai_domain_sdk compounding-cost COST_FLOW_INPUT.json
+python -B -m managed_ai_domain_sdk coverage-meters COVERAGE_INPUT.json
+```
+
+## Verification
+
+```bash
+python -B -m pytest -q
+```
