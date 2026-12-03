@@ -123,10 +123,20 @@ def run_compounding_cost(raw: dict[str, Any]) -> dict[str, Any]:
             daily_frequency=float(s["daily_frequency"]),
             unit_cost=float(s["unit_cost"]),
             loop_multiplier=float(s.get("loop_multiplier", 1.0)),
+            growth_class=str(s.get("growth_class", "static_bounded")),
+            enforced_by=str(s.get("enforced_by", "compile_time_const")),
+            control_mode=str(s.get("control_mode", "elastic_bandwidth")),
+            read_share=float(s.get("read_share", 0.5)),
+            ceiling_violation=bool(s.get("ceiling_violation", False)),
+            solver_contract_verified=bool(s.get("solver_contract_verified", True)),
         )
         for s in steps_raw
     ]
-    return compute_compounding_cost(steps, horizon_days=int(raw.get("horizon_days", 30)))
+    return compute_compounding_cost(
+        steps,
+        horizon_days=int(raw.get("horizon_days", 30)),
+        weight_by_growth=bool(raw.get("weight_by_growth", False)),
+    )
 
 
 def run_coverage_meters(raw: dict[str, Any]) -> dict[str, Any]:

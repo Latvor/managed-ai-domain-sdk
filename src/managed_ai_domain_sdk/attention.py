@@ -7,7 +7,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .types import ATTENTION_SCHEMA, require, seal_document
+from .growth_bounds import (
+    CONTROL_MODE_FACTORS,
+    ENFORCED_BOUND_FACTORS,
+    GROWTH_CLASS_WEIGHTS,
+    compute_growth_multiplier,
+)
+from .types import ATTENTION_SCHEMA, GROWTH_BOUNDS_SCHEMA, require, seal_document
 
 
 @dataclass(frozen=True)
@@ -217,6 +223,12 @@ class CostFlowStep:
     daily_frequency: float
     unit_cost: float
     loop_multiplier: float = 1.0
+    growth_class: str = "static_bounded"
+    enforced_by: str = "compile_time_const"
+    control_mode: str = "elastic_bandwidth"
+    read_share: float = 0.5
+    ceiling_violation: bool = False
+    solver_contract_verified: bool = True
 
     def validate(self) -> None:
         require(bool(self.step_id.strip()), "step_id must be non-empty")
@@ -229,20 +241,51 @@ class CostFlowStep:
             self.loop_multiplier > 0.0 and math.isfinite(self.loop_multiplier),
             "loop_multiplier must be > 0",
         )
+        require(
+            self.growth_class in GROWTH_CLASS_WEIGHTS,
+            f"growth_class {self.growth_class!r} is not supported",
+        )
+        require(
+            self.enforced_by in ENFORCED_BOUND_FACTORS,
+            f"enforced_by {self.enforced_by!r} is not supported",
+        )
+        require(
+            self.control_mode in CONTROL_MODE_FACTORS,
+            f"control_mode {self.control_mode!r} is not supported",
+        )
+        require(
+            0.0 <= self.read_share <= 1.0 and math.isfinite(self.read_share),
+            "read_share must be finite in [0, 1]",
+        )
+
+
+def step_growth_multiplier(step: CostFlowStep) -> float:
+    """Return deterministic `growth-bounds/1` weighting multiplier for a CostFlowStep."""
+    step.validate()
+    return compute_growth_multiplier(
+        growth_class=step.growth_class,
+        enforced_by=step.enforced_by,
+        control_mode=step.control_mode,
+        read_share=step.read_share,
+        ceiling_violation=step.ceiling_violation,
+        solver_contract_verified=step.solver_contract_verified,
+    )
 
 
 def compute_compounding_cost(
     steps: Sequence[CostFlowStep],
     *,
     horizon_days: int = 30,
+    weight_by_growth: bool = False,
 ) -> dict[str, Any]:
-    """Compute end-to-end + compounding cost-flow (f_daily * cost_step * loop_multiplier)."""
+    """Compute end-to-end + compounding cost-flow, optionally weighted by `growth-bounds/1`."""
     require(len(steps) >= 1, "at least one CostFlowStep is required")
     require(horizon_days >= 1, "horizon_days must be >= 1")
 
     seen: set[str] = set()
     rows: list[dict[str, Any]] = []
     total_daily = 0.0
+    total_weighted_daily = 0.0
     end_to_end_once = 0.0
 
     for step in steps:
@@ -253,31 +296,67 @@ def compute_compounding_cost(
         daily = step.daily_frequency * single
         end_to_end_once += single
         total_daily += daily
-        rows.append(
-            {
-                "daily_cost": round(daily, 6),
-                "daily_frequency": step.daily_frequency,
-                "horizon_cost": round(daily * horizon_days, 6),
-                "loop_multiplier": step.loop_multiplier,
-                "step_id": step.step_id,
-                "unit_cost": step.unit_cost,
-            }
-        )
+        row: dict[str, Any] = {
+            "daily_cost": round(daily, 6),
+            "daily_frequency": step.daily_frequency,
+            "horizon_cost": round(daily * horizon_days, 6),
+            "loop_multiplier": step.loop_multiplier,
+            "step_id": step.step_id,
+            "unit_cost": step.unit_cost,
+        }
+        if weight_by_growth:
+            g_mult = step_growth_multiplier(step)
+            w_daily = daily * g_mult
+            total_weighted_daily += w_daily
+            row.update(
+                {
+                    "ceiling_violation": step.ceiling_violation,
+                    "control_mode": step.control_mode,
+                    "enforced_by": step.enforced_by,
+                    "growth_class": step.growth_class,
+                    "growth_multiplier": g_mult,
+                    "growth_weighted_daily_cost": round(w_daily, 6),
+                    "growth_weighted_horizon_cost": round(w_daily * horizon_days, 6),
+                    "read_share": step.read_share,
+                    "solver_contract_verified": step.solver_contract_verified,
+                }
+            )
+        rows.append(row)
 
     for row in rows:
         share = (row["daily_cost"] / total_daily) if total_daily > 0.0 else 0.0
         row["daily_cost_share"] = round(share, 6)
-    rows.sort(key=lambda r: (-r["daily_cost"], r["step_id"]))
+        if weight_by_growth:
+            w_share = (
+                (row["growth_weighted_daily_cost"] / total_weighted_daily)
+                if total_weighted_daily > 0.0
+                else 0.0
+            )
+            row["growth_weighted_cost_share"] = round(w_share, 6)
 
-    return seal_document(
-        {
-            "annual_compounding_cost": round(total_daily * 365.0, 6),
-            "end_to_end_single_run_cost": round(end_to_end_once, 6),
-            "horizon_compounding_cost": round(total_daily * horizon_days, 6),
-            "horizon_days": horizon_days,
-            "ranked_steps": rows,
-            "schema": ATTENTION_SCHEMA,
-            "top_leverage_step": rows[0]["step_id"],
-            "total_daily_cost": round(total_daily, 6),
-        }
-    )
+    if weight_by_growth:
+        rows.sort(key=lambda r: (-r["growth_weighted_daily_cost"], -r["daily_cost"], r["step_id"]))
+    else:
+        rows.sort(key=lambda r: (-r["daily_cost"], r["step_id"]))
+
+    doc: dict[str, Any] = {
+        "annual_compounding_cost": round(total_daily * 365.0, 6),
+        "end_to_end_single_run_cost": round(end_to_end_once, 6),
+        "horizon_compounding_cost": round(total_daily * horizon_days, 6),
+        "horizon_days": horizon_days,
+        "ranked_steps": rows,
+        "schema": ATTENTION_SCHEMA,
+        "top_leverage_step": rows[0]["step_id"],
+        "total_daily_cost": round(total_daily, 6),
+    }
+    if weight_by_growth:
+        doc.update(
+            {
+                "growth_bounds_schema": GROWTH_BOUNDS_SCHEMA,
+                "growth_weighted_annual_cost": round(total_weighted_daily * 365.0, 6),
+                "growth_weighted_daily_cost": round(total_weighted_daily, 6),
+                "growth_weighted_horizon_cost": round(total_weighted_daily * horizon_days, 6),
+                "top_growth_cliff_step": rows[0]["step_id"],
+            }
+        )
+    return seal_document(doc)

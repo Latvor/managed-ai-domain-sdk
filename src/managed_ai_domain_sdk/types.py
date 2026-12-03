@@ -14,6 +14,7 @@ from typing import Any
 LIFECYCLE_SCHEMA = "domain-sdk-lifecycle/1"
 COVERAGE_SCHEMA = "domain-sdk-coverage/1"
 ATTENTION_SCHEMA = "domain-sdk-attention/1"
+GROWTH_BOUNDS_SCHEMA = "growth-bounds/1"
 SENSOR_BINDING_SCHEMA = "domain-sdk-sensor-binding/1"
 MANIFEST_AUDIT_SCHEMA = "domain-sdk-manifest-audit/1"
 SELF_CHECK_SCHEMA = "domain-sdk-self-check/1"
