@@ -331,3 +331,24 @@ def test_incremental_coverage_with_no_targets_schedules_no_work() -> None:
     assert plan["meters"]["attestations_fresh_pct"] == 0.0
     assert plan["meters"]["ingestion_done"] is False
     assert plan["incomplete_reason"] == "no_eligible_units"
+
+
+def test_empty_byte_span_never_reports_ingestion_done_even_when_cached() -> None:
+    empty_target = CoverageTarget("empty-media.png", "", "media", "slice-empty")
+    cached_empty = {
+        AttestationKey(
+            empty_target.anchor_id, 0, sha256_text(""), "slice-empty", "v1", "pol1"
+        ).digest()
+    }
+    plan = plan_incremental_coverage(
+        [empty_target],
+        cached_empty,
+        sensor_version="v1",
+        policy_context_sha="pol1",
+        domain="media",
+        scout=_calibrated_scout(),
+    )
+    assert plan["total_chunks"] == 1
+    assert plan["delta_chunks"] == 1
+    assert plan["meters"]["ingestion_done"] is False
+    assert plan["incomplete_reason"] == "empty_byte_span"

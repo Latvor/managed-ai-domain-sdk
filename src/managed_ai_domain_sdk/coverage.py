@@ -165,12 +165,14 @@ def compute_coverage_meters(
     total_chunks: int,
     fresh_chunks: int,
     escalations_open: int,
+    empty_span_chunks: int = 0,
     min_anchors_pct: float = 100.0,
     min_fresh_pct: float = 95.0,
 ) -> dict[str, Any]:
-    """Compute coverage meters and require both anchors and chunks for ingestion to be done."""
+    """Compute coverage meters and require non-empty anchors and chunks for ingestion to be done."""
     require(total_anchors >= 0 and 0 <= indexed_anchors <= total_anchors, "invalid anchor counts")
     require(total_chunks >= 0 and 0 <= fresh_chunks <= total_chunks, "invalid chunk counts")
+    require(empty_span_chunks >= 0, "empty_span_chunks must be >= 0")
     require(
         static_flags_open >= 0 and stage5_hits >= 0 and escalations_open >= 0, "counts must be >= 0"
     )
@@ -178,8 +180,10 @@ def compute_coverage_meters(
     anchors_pct = 0.0 if total_anchors == 0 else (100.0 * indexed_anchors / total_anchors)
     fresh_pct = 0.0 if total_chunks == 0 else (100.0 * fresh_chunks / total_chunks)
     has_eligible_units = total_anchors > 0 and total_chunks > 0
+    has_empty_spans = empty_span_chunks > 0
     done = (
         has_eligible_units
+        and not has_empty_spans
         and anchors_pct >= min_anchors_pct
         and fresh_pct >= min_fresh_pct
         and static_flags_open == 0
@@ -206,10 +210,13 @@ def compute_coverage_meters(
             "indexed_anchors": indexed_anchors,
             "total_anchors": total_anchors,
             "total_chunks": total_chunks,
+            "empty_span_chunks": empty_span_chunks,
         },
     }
     if not has_eligible_units:
         report["incomplete_reason"] = "no_eligible_units"
+    elif has_empty_spans:
+        report["incomplete_reason"] = "empty_byte_span"
     return seal_document(report)
 
 
@@ -245,6 +252,7 @@ def plan_incremental_coverage(
 
     total_chunks = 0
     fresh_chunks = 0
+    empty_span_chunks = 0
     delta_items: list[dict[str, Any]] = []
     for target in targets:
         raw_len = len(target.content.encode("utf-8"))
@@ -254,6 +262,9 @@ def plan_incremental_coverage(
         require(verify_chunk_coverage(chunks, raw_len), f"{target.anchor_id}: chunk coverage gap")
         for ch in chunks:
             total_chunks += 1
+            is_empty_span = ch.start_byte == ch.end_byte
+            if is_empty_span:
+                empty_span_chunks += 1
             key = AttestationKey(
                 anchor_id=target.anchor_id,
                 chunk_index=ch.chunk_index,
@@ -262,7 +273,7 @@ def plan_incremental_coverage(
                 sensor_version=sensor_version,
                 policy_context_sha=policy_context_sha,
             )
-            if key.digest() in cached_set:
+            if not is_empty_span and key.digest() in cached_set:
                 fresh_chunks += 1
             else:
                 delta_items.append(
@@ -292,6 +303,7 @@ def plan_incremental_coverage(
         total_chunks=total_chunks,
         fresh_chunks=fresh_chunks,
         escalations_open=escalations_open,
+        empty_span_chunks=empty_span_chunks,
     )
     plan: dict[str, Any] = {
         "batches": batches,
