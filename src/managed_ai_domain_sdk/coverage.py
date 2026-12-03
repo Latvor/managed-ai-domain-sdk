@@ -168,17 +168,19 @@ def compute_coverage_meters(
     min_anchors_pct: float = 100.0,
     min_fresh_pct: float = 95.0,
 ) -> dict[str, Any]:
-    """Compute the 5 universal 'Ingestion Done' coverage meters in `domain-sdk-coverage/1`."""
+    """Compute coverage meters and require both anchors and chunks for ingestion to be done."""
     require(total_anchors >= 0 and 0 <= indexed_anchors <= total_anchors, "invalid anchor counts")
     require(total_chunks >= 0 and 0 <= fresh_chunks <= total_chunks, "invalid chunk counts")
     require(
         static_flags_open >= 0 and stage5_hits >= 0 and escalations_open >= 0, "counts must be >= 0"
     )
 
-    anchors_pct = 100.0 if total_anchors == 0 else (100.0 * indexed_anchors / total_anchors)
-    fresh_pct = 100.0 if total_chunks == 0 else (100.0 * fresh_chunks / total_chunks)
+    anchors_pct = 0.0 if total_anchors == 0 else (100.0 * indexed_anchors / total_anchors)
+    fresh_pct = 0.0 if total_chunks == 0 else (100.0 * fresh_chunks / total_chunks)
+    has_eligible_units = total_anchors > 0 and total_chunks > 0
     done = (
-        anchors_pct >= min_anchors_pct
+        has_eligible_units
+        and anchors_pct >= min_anchors_pct
         and fresh_pct >= min_fresh_pct
         and static_flags_open == 0
         and stage5_hits == 0
@@ -192,22 +194,23 @@ def compute_coverage_meters(
         escalations_open=escalations_open,
         ingestion_done=done,
     )
-    return seal_document(
-        {
-            "meters": meters.to_dict(),
-            "schema": COVERAGE_SCHEMA,
-            "thresholds": {
-                "min_anchors_pct": min_anchors_pct,
-                "min_fresh_pct": min_fresh_pct,
-            },
-            "totals": {
-                "fresh_chunks": fresh_chunks,
-                "indexed_anchors": indexed_anchors,
-                "total_anchors": total_anchors,
-                "total_chunks": total_chunks,
-            },
-        }
-    )
+    report: dict[str, Any] = {
+        "meters": meters.to_dict(),
+        "schema": COVERAGE_SCHEMA,
+        "thresholds": {
+            "min_anchors_pct": min_anchors_pct,
+            "min_fresh_pct": min_fresh_pct,
+        },
+        "totals": {
+            "fresh_chunks": fresh_chunks,
+            "indexed_anchors": indexed_anchors,
+            "total_anchors": total_anchors,
+            "total_chunks": total_chunks,
+        },
+    }
+    if not has_eligible_units:
+        report["incomplete_reason"] = "no_eligible_units"
+    return seal_document(report)
 
 
 def plan_incremental_coverage(
@@ -290,23 +293,24 @@ def plan_incremental_coverage(
         fresh_chunks=fresh_chunks,
         escalations_open=escalations_open,
     )
-    return seal_document(
-        {
-            "batches": batches,
-            "delta_chunks": len(delta_items),
-            "meters": meter_doc["meters"],
-            "policy": {
-                "batch_size": eff_batch,
-                "domain": norm_dom,
-                "max_chunk_bytes": max_chunk_bytes,
-                "mechanism": mechanism,
-                "no_middle_truncation": True,
-                "overlap_bytes": overlap_bytes,
-                "policy_context_sha": policy_context_sha,
-                "scout": scout_dict,
-                "sensor_version": sensor_version,
-            },
-            "schema": COVERAGE_SCHEMA,
-            "total_chunks": total_chunks,
-        }
-    )
+    plan: dict[str, Any] = {
+        "batches": batches,
+        "delta_chunks": len(delta_items),
+        "meters": meter_doc["meters"],
+        "policy": {
+            "batch_size": eff_batch,
+            "domain": norm_dom,
+            "max_chunk_bytes": max_chunk_bytes,
+            "mechanism": mechanism,
+            "no_middle_truncation": True,
+            "overlap_bytes": overlap_bytes,
+            "policy_context_sha": policy_context_sha,
+            "scout": scout_dict,
+            "sensor_version": sensor_version,
+        },
+        "schema": COVERAGE_SCHEMA,
+        "total_chunks": total_chunks,
+    }
+    if "incomplete_reason" in meter_doc:
+        plan["incomplete_reason"] = meter_doc["incomplete_reason"]
+    return seal_document(plan)

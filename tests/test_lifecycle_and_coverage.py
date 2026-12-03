@@ -249,25 +249,6 @@ def test_incremental_coverage_o_delta_and_five_ingestion_done_meters() -> None:
     assert plan["meters"]["ingestion_done"] is False
     assert plan["policy"]["scout"]["model_id"] == "terra-medium"
 
-    done_doc = compute_coverage_meters(
-        total_anchors=10,
-        indexed_anchors=10,
-        static_flags_open=0,
-        stage5_hits=0,
-        total_chunks=20,
-        fresh_chunks=20,
-        escalations_open=0,
-    )
-    assert done_doc["meters"]["ingestion_done"] is True
-    assert set(done_doc["meters"].keys()) == {
-        "anchors_pct",
-        "static_flags_open",
-        "stage5_hits",
-        "attestations_fresh_pct",
-        "escalations_open",
-        "ingestion_done",
-    }
-
     blocked = compute_coverage_meters(
         total_anchors=10,
         indexed_anchors=10,
@@ -278,3 +259,75 @@ def test_incremental_coverage_o_delta_and_five_ingestion_done_meters() -> None:
         escalations_open=0,
     )
     assert blocked["meters"]["ingestion_done"] is False
+
+
+@pytest.mark.parametrize("fresh_chunks", [19, 20])
+def test_coverage_meters_accept_freshness_threshold(fresh_chunks: int) -> None:
+    done_doc = compute_coverage_meters(
+        total_anchors=10,
+        indexed_anchors=10,
+        static_flags_open=0,
+        stage5_hits=0,
+        total_chunks=20,
+        fresh_chunks=fresh_chunks,
+        escalations_open=0,
+    )
+    assert done_doc["meters"]["ingestion_done"] is True
+    assert done_doc["meters"]["anchors_pct"] == 100.0
+    assert done_doc["meters"]["attestations_fresh_pct"] == fresh_chunks * 5.0
+    assert "incomplete_reason" not in done_doc
+    assert set(done_doc["meters"].keys()) == {
+        "anchors_pct",
+        "static_flags_open",
+        "stage5_hits",
+        "attestations_fresh_pct",
+        "escalations_open",
+        "ingestion_done",
+    }
+
+
+@pytest.mark.parametrize(
+    ("total_anchors", "total_chunks", "expected_anchors_pct", "expected_fresh_pct"),
+    [(0, 0, 0.0, 0.0), (10, 0, 100.0, 0.0), (0, 10, 0.0, 100.0)],
+)
+@pytest.mark.parametrize(("min_anchors_pct", "min_fresh_pct"), [(100.0, 95.0), (0.0, 0.0)])
+def test_coverage_meters_require_anchors_and_chunks(
+    total_anchors: int,
+    total_chunks: int,
+    expected_anchors_pct: float,
+    expected_fresh_pct: float,
+    min_anchors_pct: float,
+    min_fresh_pct: float,
+) -> None:
+    report = compute_coverage_meters(
+        total_anchors=total_anchors,
+        indexed_anchors=total_anchors,
+        static_flags_open=0,
+        stage5_hits=0,
+        total_chunks=total_chunks,
+        fresh_chunks=total_chunks,
+        escalations_open=0,
+        min_anchors_pct=min_anchors_pct,
+        min_fresh_pct=min_fresh_pct,
+    )
+    assert report["meters"]["anchors_pct"] == expected_anchors_pct
+    assert report["meters"]["attestations_fresh_pct"] == expected_fresh_pct
+    assert report["meters"]["ingestion_done"] is False
+    assert report["incomplete_reason"] == "no_eligible_units"
+
+
+def test_incremental_coverage_with_no_targets_schedules_no_work() -> None:
+    plan = plan_incremental_coverage(
+        [],
+        {"previous-attestation"},
+        sensor_version="v1",
+        policy_context_sha="pol1",
+        domain="generic",
+        scout=_calibrated_scout(),
+    )
+    assert plan["batches"] == []
+    assert plan["delta_chunks"] == plan["total_chunks"] == 0
+    assert plan["meters"]["anchors_pct"] == 0.0
+    assert plan["meters"]["attestations_fresh_pct"] == 0.0
+    assert plan["meters"]["ingestion_done"] is False
+    assert plan["incomplete_reason"] == "no_eligible_units"

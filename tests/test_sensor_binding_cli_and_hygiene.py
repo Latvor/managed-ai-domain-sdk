@@ -151,6 +151,33 @@ def test_sibling_profiling_sensor_discovery_delegation() -> None:
     assert res["all_passed"] is True
 
 
+def test_sibling_plan_probing_cli_with_no_inputs() -> None:
+    relative_cli = Path(
+        "managed-ai-domain-presentation", "trunk", "presentation_surface_profiler.py"
+    )
+    candidates = (parent / relative_cli for parent in REPO_ROOT.parents)
+    cli = next((candidate for candidate in candidates if candidate.is_file()), None)
+    if cli is None:
+        pytest.skip("sibling Presentation plan-probing CLI not present")
+
+    result = subprocess.run(
+        [sys.executable, "-B", str(cli), "plan-probing"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")},
+        creationflags=CREATE_NO_WINDOW,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    coverage = json.loads(result.stdout)["coverage"]
+    assert coverage["total_chunks"] == 0
+    assert coverage["meters"]["anchors_pct"] == 0.0
+    assert coverage["meters"]["attestations_fresh_pct"] == 0.0
+    assert coverage["meters"]["ingestion_done"] is False
+    assert coverage["incomplete_reason"] == "no_eligible_units"
+
+
 def test_cli_all_subcommands_deterministic_and_exit_2_on_bad_input(tmp_path: Path) -> None:
     c1, d1 = run_self_check()
     c2, d2 = run_self_check()
