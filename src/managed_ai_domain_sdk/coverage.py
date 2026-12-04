@@ -8,11 +8,9 @@ from typing import Any
 
 from .types import (
     ALLOWED_MECHANISMS,
-    CODE_MAX_BATCH_SIZE,
     COVERAGE_SCHEMA,
     DEFAULT_MAX_CHUNK_BYTES,
     DEFAULT_OVERLAP_BYTES,
-    GENERAL_MAX_BATCH_SIZE,
     AttestationKey,
     CalibratedScoutSpec,
     CoverageMeters,
@@ -131,12 +129,29 @@ def verify_chunk_coverage(chunks: Sequence[BlobChunk], total_bytes: int) -> bool
     return covered == total_bytes
 
 
+@dataclass(frozen=True)
+class CoverageBatchPolicy:
+    """Physical batching policy supplied by the enrolled capability owner."""
+
+    limit: int
+    default_size: int
+
+    def __post_init__(self) -> None:
+        require(type(self.limit) is int and type(self.default_size) is int,
+                "batch policy requires integers")
+        require(1 <= self.default_size <= self.limit, "invalid batch policy")
+
+
+GENERAL_BATCH_POLICY = CoverageBatchPolicy(10, 10)
+
+
 def validate_tier1_policy(
     *,
     domain: str,
     scout: CalibratedScoutSpec,
     mechanism: str,
     batch_size: int,
+    policy: CoverageBatchPolicy | None = None,
 ) -> None:
     """Enforce calibrated runtime-launchable scout tier, Mechanism A, and Batch-Density Law."""
     scout.validate()
@@ -144,17 +159,10 @@ def validate_tier1_policy(
         mechanism in ALLOWED_MECHANISMS,
         f"mechanism {mechanism!r} must be an allowed Mechanism A contract",
     )
-    norm_dom = domain.strip().lower()
-    if norm_dom == "code":
-        require(
-            1 <= batch_size <= CODE_MAX_BATCH_SIZE,
-            f"code batch_size must be in [1, {CODE_MAX_BATCH_SIZE}]",
-        )
-    else:
-        require(
-            1 <= batch_size <= GENERAL_MAX_BATCH_SIZE,
-            f"{norm_dom} batch_size must be in [1, {GENERAL_MAX_BATCH_SIZE}]",
-        )
+    require(bool(domain.strip()), "domain must be nonempty")
+    require(isinstance(policy, CoverageBatchPolicy), "unbound coverage batch policy")
+    require(type(batch_size) is int and 1 <= batch_size <= policy.limit,
+            f"batch_size must be in [1, {policy.limit}]")
 
 
 def compute_coverage_meters(
@@ -243,6 +251,7 @@ def plan_incremental_coverage(
     scout: CalibratedScoutSpec,
     mechanism: str = "A_direct_triad_with_repo_invariants",
     batch_size: int | None = None,
+    policy: CoverageBatchPolicy | None = None,
     max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
     overlap_bytes: int = DEFAULT_OVERLAP_BYTES,
     static_flags_open: int = 0,
@@ -252,12 +261,10 @@ def plan_incremental_coverage(
 ) -> dict[str, Any]:
     """Build an O(delta) chunked coverage plan plus the 5 universal Ingestion-Done meters."""
     norm_dom = domain.strip().lower()
-    eff_batch = (
-        batch_size
-        if batch_size is not None
-        else (CODE_MAX_BATCH_SIZE if norm_dom == "code" else GENERAL_MAX_BATCH_SIZE)
-    )
-    validate_tier1_policy(domain=norm_dom, scout=scout, mechanism=mechanism, batch_size=eff_batch)
+    require(isinstance(policy, CoverageBatchPolicy), "unbound coverage batch policy")
+    eff_batch = policy.default_size if batch_size is None else batch_size
+    validate_tier1_policy(domain=norm_dom, scout=scout, mechanism=mechanism,
+                          batch_size=eff_batch, policy=policy)
     cached_set = (
         set(cached_key_digests.keys())
         if isinstance(cached_key_digests, Mapping)

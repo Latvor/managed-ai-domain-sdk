@@ -56,8 +56,7 @@ def _valid_sensor_binding() -> dict[str, Any]:
             },
             "mechanism": "A_direct_triad_with_repo_invariants",
             "max_dimensions_per_prompt": 6,
-            "code_max_batch_size": 5,
-            "general_max_batch_size": 10,
+            "batch_policy": {"limit": 10, "default_size": 10},
         },
         "channels": [
             {"sensor_id": "ch_brand", "tier": "tier0_deterministic"},
@@ -321,6 +320,9 @@ def test_architectural_hygiene_stdlib_zero_cycles_no_window_and_tenant_agnostic(
         "argparse",
         "collections",
         "dataclasses",
+        "datetime",
+        "decimal",
+        "importlib",
         "enum",
         "hashlib",
         "json",
@@ -396,3 +398,17 @@ def test_architectural_hygiene_stdlib_zero_cycles_no_window_and_tenant_agnostic(
         text = path.read_text(encoding="utf-8")
         assert tenant_re.search(text) is None, f"tenant name in {path.name}"
         assert drive_re.search(text) is None, f"host drive path in {path.name}"
+
+
+def test_normalized_sensor_batch_requires_enrolled_translation():
+    legacy = _valid_sensor_binding()
+    policy = legacy['transducer_policy']
+    del policy['batch_policy']
+    policy['historic_limit'] = 5
+    with pytest.raises(DomainSdkError, match='unbound'):
+        validate_sensor_binding(legacy)
+    normalized = validate_sensor_binding(legacy, translate_legacy=lambda supplied: {
+        'limit': supplied['historic_limit'], 'default_size': supplied['historic_limit']})
+    assert normalized['valid']
+    with pytest.raises(DomainSdkError):
+        validate_sensor_binding(legacy, translate_legacy=lambda supplied: {'limit': True, 'default_size':1})

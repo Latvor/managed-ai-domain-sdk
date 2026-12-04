@@ -30,6 +30,9 @@ from managed_ai_domain_sdk import (
     register_ambiguity_extractor,
 )
 from managed_ai_domain_sdk.cli import run_self_check
+from managed_ai_domain_sdk.ambiguity import VerifiedLocalResolution, QualifiedLocalResolution, apply_qualified_return
+from test_inquiry_wire import fixture
+from dataclasses import replace
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
@@ -76,7 +79,7 @@ def test_all_unknown_kinds_and_resolvability_levels_across_domains() -> None:
 
 
 def test_resolvable_in_repo_hard_blocks_promotion_until_verbatim_evidence() -> None:
-    frontier = AmbiguityFrontier(candidate_id="cand-guard-bypass", domain="generic")
+    frontier = AmbiguityFrontier(candidate_id="cand-guard-bypass", domain="generic", basis=fixture("PerspectiveBasis"))
     frontier.add(
         OpenUnknown(
             unknown_id="u_guard",
@@ -113,6 +116,10 @@ def test_resolvable_in_repo_hard_blocks_promotion_until_verbatim_evidence() -> N
         evidence_anchor="routes:19",
         hop_index=1,
     )
+    assert not frontier.evaluate_promotion_gate()["e1_allowed"]
+    current = frontier.get("u_guard")
+    proof, _ = _qualified_fixture(frontier, current)
+    apply_qualified_return(frontier, "u_guard", acceptance=proof)
     gate_pass = frontier.evaluate_promotion_gate(requested_tier=EpistemicTier.E1)
     assert gate_pass["verdict"] == PromotionGateVerdict.PASS_E1.value
     assert gate_pass["allowed_to_promote"] is True
@@ -340,8 +347,8 @@ def test_cli_promotion_gate_and_self_check(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     p_ok = _run_cli("promotion-gate", str(pass_file), "--requested-tier", "E1")
-    assert p_ok.returncode == 0, p_ok.stderr
-    assert json.loads(p_ok.stdout)["verdict"] == "PASS_E1"
+    assert p_ok.returncode == 1, p_ok.stderr
+    assert json.loads(p_ok.stdout)["verdict"] == "BLOCK_UNRESOLVED_IN_REPO"
 
     bad_file = tmp_path / "bad.json"
     bad_file.write_text(
@@ -375,3 +382,41 @@ def test_ambiguity_module_tenant_and_host_path_hygiene() -> None:
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         assert tenant_re.search(text) is None, f"tenant name leaked in {rel}"
         assert drive_re.search(text) is None, f"host path leaked in {rel}"
+
+
+def _qualified_fixture(frontier, current):
+    ref = fixture("GraphRefV2")
+    rec = VerifiedLocalResolution(current.unknown_id, frontier.candidate_id, "claim", current.question,
+                                  "read complete record", frontier.basis, frontier.basis, ref,
+                                  current.resolution_evidence, "SOURCE_VERIFIED_LOCAL", ref, ref, current.status)
+    records = {ref['body_digest']: rec}
+    def resolve(pin, basis):
+        record = records[pin['body_digest']]
+        if basis != record.expected_basis:
+            raise PermissionError('different basis')
+        return record
+    return QualifiedLocalResolution(rec, resolve), records
+
+
+def test_open_unknown_legacy_and_guarded_return():
+    basis = fixture('PerspectiveBasis')
+    frontier = AmbiguityFrontier(candidate_id='sample', basis=basis)
+    unknown = OpenUnknown('u', UnknownKind.data_scale_or_cardinality, Resolvability.resolvable_in_repo,
+                          'Is the complete record available?')
+    frontier.add(unknown)
+    for evidence in ('waiting for reply', 'plausible but unsupported', 'complete record read at row 1'):
+        current = frontier.resolve('u', status=UnknownStatus.resolved_confirmed, evidence=evidence)
+        assert frontier.open_blockers() == (current,)
+        assert frontier.max_allowed_epistemic_tier() is None
+        assert not frontier.evaluate_promotion_gate()['e1_allowed']
+        reopened = AmbiguityFrontier.from_dict(frontier.to_dict())
+        assert reopened.to_dict() == frontier.to_dict()
+        assert not reopened.evaluate_promotion_gate()['e1_allowed']
+    proof, records = _qualified_fixture(frontier, current)
+    wrong = QualifiedLocalResolution(replace(proof.record, proposition='other'), proof.resolve)
+    with pytest.raises(DomainSdkError):
+        apply_qualified_return(frontier, 'u', acceptance=wrong)
+    apply_qualified_return(frontier, 'u', acceptance=proof)
+    assert frontier.evaluate_promotion_gate()['e1_allowed']
+    records.clear()
+    assert not frontier.evaluate_promotion_gate()['e1_allowed']

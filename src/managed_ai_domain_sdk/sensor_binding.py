@@ -5,17 +5,15 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from .types import (
     ALLOWED_MECHANISMS,
     CALIBRATED_SCOUT_TIER,
-    CODE_MAX_BATCH_SIZE,
     CREATE_NO_WINDOW,
     DEFAULT_MAX_CHUNK_BYTES,
-    GENERAL_MAX_BATCH_SIZE,
     MAX_LENS_DIMENSIONS,
     MAX_NYQUIST_Q,
     SENSOR_BINDING_SCHEMA,
@@ -96,7 +94,9 @@ def _validate_channels(channels: list[Any]) -> tuple[int, int]:
     return tier0_n, tier1_n
 
 
-def validate_sensor_binding(doc: Mapping[str, Any]) -> dict[str, Any]:
+def validate_sensor_binding(
+    doc: Mapping[str, Any], *, translate_legacy: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
+) -> dict[str, Any]:
     """Validate a `domain-sdk-sensor-binding/1` contract across any Managed AI domain."""
     require(isinstance(doc, Mapping), "sensor binding must be a JSON object")
     fmt = doc.get("schema", doc.get("format"))
@@ -168,16 +168,14 @@ def validate_sensor_binding(doc: Mapping[str, Any]) -> dict[str, Any]:
         "monolithic checklist refused: max_dimensions_per_prompt "
         f"must be in [1, {MAX_LENS_DIMENSIONS}]",
     )
-    code_batch = policy.get("code_max_batch_size", CODE_MAX_BATCH_SIZE)
-    gen_batch = policy.get("general_max_batch_size", GENERAL_MAX_BATCH_SIZE)
-    require(
-        isinstance(code_batch, int) and 1 <= code_batch <= CODE_MAX_BATCH_SIZE,
-        "code_max_batch_size must be in [1, 5]",
-    )
-    require(
-        isinstance(gen_batch, int) and 1 <= gen_batch <= GENERAL_MAX_BATCH_SIZE,
-        "general_max_batch_size must be in [1, 10]",
-    )
+    batch = policy.get("batch_policy")
+    if batch is None and translate_legacy is not None:
+        batch = translate_legacy(policy)
+    require(isinstance(batch, Mapping) and set(batch) == {"limit", "default_size"},
+            "unbound sensor batch policy")
+    limit, default = batch["limit"], batch["default_size"]
+    require(type(limit) is int and type(default) is int and 1 <= default <= limit,
+            "invalid normalized sensor batch policy")
 
     channels = doc.get("channels")
     require(isinstance(channels, list) and len(channels) > 0, "channels must be a non-empty list")

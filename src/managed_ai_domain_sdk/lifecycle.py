@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .inquiry_wire import Registration, RegisterAck, PerspectiveBasis, GraphRefV2
 from .types import (
     LIFECYCLE_SCHEMA,
     MAX_LENS_DIMENSIONS,
@@ -186,3 +187,43 @@ def validate_lifecycle_plan(
             "valid": True,
         }
     )
+
+@dataclass(frozen=True)
+class VerifiedCapabilityRecord:
+    """Owner resolver's read of the exact registered binding under the current grant."""
+
+    registration: Registration
+    ack: RegisterAck
+    basis: PerspectiveBasis
+    issuer: str
+    package_pins: tuple[GraphRefV2, ...]
+    grant: GraphRefV2
+    provider_control: GraphRefV2
+    receipt_lookup: GraphRefV2
+
+
+@dataclass(frozen=True)
+class CapabilityBinding:
+    """Local projection of a live owner binding; never a new registry."""
+
+    record: VerifiedCapabilityRecord
+    resolve_binding: Callable[[GraphRefV2, PerspectiveBasis], VerifiedCapabilityRecord]
+
+    def reopen(self, basis: PerspectiveBasis) -> VerifiedCapabilityRecord:
+        live = self.resolve_binding(self.record.ack['binding_ref'], basis)
+        require(isinstance(live, VerifiedCapabilityRecord) and live == self.record,
+                'registry binding changed or revoked')
+        return live
+
+
+def bind_capability(registration: Registration, ack: RegisterAck, *, basis: PerspectiveBasis,
+                    resolve_binding: Callable[[GraphRefV2, PerspectiveBasis], VerifiedCapabilityRecord]) -> CapabilityBinding:
+    """Resolve the current binding, not merely an ACK with the correct spelling."""
+    record = resolve_binding(ack['binding_ref'], basis)
+    require(isinstance(record, VerifiedCapabilityRecord), 'missing verified binding')
+    require(record.registration == registration and record.ack == ack and record.basis == basis,
+            'different registration or basis')
+    require(ack['domain_id'] == registration['domain_id'] and
+            ack['capability'] == registration['capability'], 'registration mismatch')
+    require(bool(record.issuer) and bool(record.package_pins), 'missing issuer or package pins')
+    return CapabilityBinding(record, resolve_binding)

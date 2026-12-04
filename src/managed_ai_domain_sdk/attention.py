@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +13,8 @@ from .growth_bounds import (
     GROWTH_CLASS_WEIGHTS,
     compute_growth_multiplier,
 )
+from .inquiry_wire import (GraphRefV2, PrepareTurn, TurnAdmission, AnchorAck, AttentionEvent)
+from .types import sha256_bytes, strict_json_loads
 from .types import ATTENTION_SCHEMA, GROWTH_BOUNDS_SCHEMA, require, seal_document
 
 
@@ -360,3 +362,100 @@ def compute_compounding_cost(
             }
         )
     return seal_document(doc)
+
+@dataclass(frozen=True)
+class VerifiedAnchorIssuance:
+    """Current owner-resolved issuance and authenticated provider ACK."""
+    prepared: PrepareTurn
+    admission: TurnAdmission
+    ack: AnchorAck
+    group: str
+
+
+@dataclass(frozen=True)
+class VerifiedOrientation:
+    """Native issuer supplies accepted cue/receipt bytes, never a legacy cast."""
+    cue_ref: GraphRefV2
+    receipt_ref: GraphRefV2
+    issuer: str
+    cue_bytes: bytes
+    receipt_bytes: bytes
+    accepted_cue_digest: str
+
+
+@dataclass(frozen=True)
+class AttentionConvention:
+    ref: GraphRefV2
+    allowed_roles: frozenset[str]
+    priorities: frozenset[str] = frozenset({'P0', 'P1', 'P2', 'P3'})
+
+
+def check_attention_event(event: AttentionEvent, *, convention: AttentionConvention) -> None:
+    require(event['convention_ref'] == convention.ref, 'wrong attention convention')
+    require(event['priority'] in convention.priorities, 'unknown priority')
+    require(set(event['protected_roles']) <= convention.allowed_roles, 'unknown protected role')
+    require(len(set(event['protected_roles'])) == len(event['protected_roles']), 'duplicate role')
+    if event['latest_safe_wake'] is not None:
+        require(event['first_due_at'] <= event['latest_safe_wake'], 'wake precedes first due')
+
+
+def _check_orientation(prepared: PrepareTurn, ack: AnchorAck,
+                       resolve_orientation: Callable[[GraphRefV2, GraphRefV2], VerifiedOrientation]) -> None:
+    cue_ref = prepared['crossing_context_ref']
+    receipt_ref = ack['orientation_receipt_ref']
+    if cue_ref is None:
+        require(receipt_ref is None, 'unexpected orientation receipt')
+        return
+    require(receipt_ref is not None, 'missing native orientation receipt')
+    proof = resolve_orientation(cue_ref, receipt_ref)
+    require(isinstance(proof, VerifiedOrientation) and bool(proof.issuer), 'unverified orientation')
+    require(proof.cue_ref == cue_ref and proof.receipt_ref == receipt_ref, 'orientation pin mismatch')
+    require(sha256_bytes(proof.cue_bytes) == cue_ref['body_digest'] and
+            sha256_bytes(proof.receipt_bytes) == receipt_ref['body_digest'], 'orientation bytes mismatch')
+    cue = strict_json_loads(proof.cue_bytes)
+    receipt = strict_json_loads(proof.receipt_bytes)
+    require(cue.get('schema') == 'cluster-orientation-cue/1' and
+            receipt.get('schema') == 'orientation-receipt/1' and
+            receipt.get('cue_digest') == cue.get('cue_digest') == proof.accepted_cue_digest,
+            'wrong native receipt or cue')
+    require(set(receipt) == {'schema', 'cue_digest', 'oriented_clusters', 'consulted_sources',
+                            'prior_defaults_overridden', 'seam_ownership'}, 'not the native receipt')
+    for key in ('oriented_clusters', 'consulted_sources', 'prior_defaults_overridden'):
+        require(isinstance(receipt[key], list) and all(isinstance(x, str) for x in receipt[key]),
+                'invalid native receipt field')
+    entered = cue.get('entered_clusters')
+    require(isinstance(entered, list) and bool(entered) and set(entered) <= set(receipt['oriented_clusters']),
+            'crossed clusters omitted')
+    consulted = [src.lower() for src in receipt['consulted_sources'] if src.strip()]
+    for cluster in entered:
+        sources = cue['entry_sources'].get(cluster, [])
+        require(not sources or any(ref['ref'].lower() in src for ref in sources for src in consulted),
+                'declared entry source omitted')
+    seam = cue.get('seam_contract')
+    ownership = receipt['seam_ownership']
+    require(isinstance(ownership, dict), 'invalid seam ownership')
+    if seam is not None and seam.get('requires_seam_ownership'):
+        require(all(isinstance(ownership.get(c), str) and ownership[c].strip()
+                    for c in seam['participating_clusters']), 'seam owner missing')
+
+
+def check_recue(prepared: PrepareTurn, admission: TurnAdmission, ack: AnchorAck, *,
+                resolve_issuance: Callable[[PrepareTurn, AnchorAck], VerifiedAnchorIssuance],
+                resolve_orientation: Callable[[GraphRefV2, GraphRefV2], VerifiedOrientation]) -> None:
+    proof = resolve_issuance(prepared, ack)
+    require(isinstance(proof, VerifiedAnchorIssuance) and bool(proof.group), 'unverified anchor event')
+    require(proof.prepared == prepared and proof.admission == admission and proof.ack == ack,
+            'no current authenticated ACK for this group')
+    require(admission['state'] == 'committed' and not admission['pending'], 'turn not admitted')
+    for key in ('address', 'basis', 'fence'):
+        require(prepared[key] == admission[key] == ack[key], f'anchor {key} mismatch')
+    anchor = prepared['anchor']
+    receipt = ack['receipt']
+    require(anchor == admission['anchor'], 'admission anchor mismatch')
+    for key in ('anchor_id', 'generation', 'context_digest', 'turn_id'):
+        require(anchor[key] == receipt[key], f'ACK {key} mismatch')
+    require(anchor['basis'] == prepared['basis'], 'anchor basis mismatch')
+    require(prepared['fence']['anchor_id'] == anchor['anchor_id'] and
+            prepared['fence']['generation'] == anchor['generation'], 'anchor fence mismatch')
+    require(receipt['provider_call']['actor'] == prepared['address']['actor'], 'ACK actor mismatch')
+    _check_orientation(prepared, ack, resolve_orientation)

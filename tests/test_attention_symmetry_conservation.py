@@ -251,3 +251,39 @@ def test_attention_r_known_u_graph_exact_decomposition(
     assert row["r_known"] == pytest.approx(exp_r)
     assert row["u_graph"] == pytest.approx(exp_u)
     assert row["r_known"] + row["u_graph"] == pytest.approx(i_pot)
+
+
+def test_local_recue_requires_current_group_and_native_orientation():
+    import hashlib
+    import json
+    from copy import deepcopy
+    from dataclasses import replace
+    import pytest
+    from managed_ai_domain_sdk import DomainSdkError, check_recue
+    from managed_ai_domain_sdk.attention import VerifiedAnchorIssuance, VerifiedOrientation
+    from test_inquiry import turn_fixture
+    from test_inquiry_wire import fixture
+
+    prepared, admission, ack = turn_fixture()
+    proof = VerifiedAnchorIssuance(prepared, admission, ack, 'initial')
+    check_recue(prepared, admission, ack, resolve_issuance=lambda p,a:proof,
+                resolve_orientation=lambda c,r:None)
+    changed = deepcopy(prepared);changed['anchor']['anchor_id']='fresh'
+    with pytest.raises(DomainSdkError):
+        check_recue(changed, admission, ack, resolve_issuance=lambda p,a:proof,
+                    resolve_orientation=lambda c,r:None)
+    cue = {'schema':'cluster-orientation-cue/1','cue_digest':'a'*64,'entered_clusters':['new'],
+           'entry_sources':{'new':[{'ref':'entry'}]}, 'seam_contract':None}
+    receipt = {'schema':'orientation-receipt/1','cue_digest':'a'*64,'oriented_clusters':['new'],
+               'consulted_sources':['entry'],'prior_defaults_overridden':[],'seam_ownership':{}}
+    cue_raw,receipt_raw=json.dumps(cue).encode(),json.dumps(receipt).encode()
+    cue_pin,receipt_pin=fixture('GraphRefV2'),fixture('GraphRefV2')
+    cue_pin['body_digest']=hashlib.sha256(cue_raw).hexdigest()
+    receipt_pin['body_digest']=hashlib.sha256(receipt_raw).hexdigest()
+    prepared['crossing_context_ref']=cue_pin;ack['orientation_receipt_ref']=receipt_pin
+    proof=VerifiedAnchorIssuance(prepared,admission,ack,'crossing')
+    orientation=VerifiedOrientation(cue_pin,receipt_pin,'native-owner',cue_raw,receipt_raw,'a'*64)
+    check_recue(prepared,admission,ack,resolve_issuance=lambda p,a:proof,resolve_orientation=lambda c,r:orientation)
+    with pytest.raises(DomainSdkError):
+        check_recue(prepared,admission,ack,resolve_issuance=lambda p,a:proof,
+                    resolve_orientation=lambda c,r:replace(orientation,receipt_bytes=b'{}'))

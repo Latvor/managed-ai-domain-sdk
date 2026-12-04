@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from managed_ai_domain_sdk import (
+    CoverageBatchPolicy, GENERAL_BATCH_POLICY,
     CALIBRATED_SCOUT_TIER,
     LIFECYCLE_STAGES,
     AttestationKey,
@@ -168,6 +169,7 @@ def test_runtime_launchable_calibrated_scouts_accepted(model_id: str, effort: st
     scout = _calibrated_scout(model_id=model_id, effort=effort)
     validate_tier1_policy(
         domain="code",
+        policy=CoverageBatchPolicy(5, 5),
         scout=scout,
         mechanism="A_direct_triad_with_repo_invariants",
         batch_size=5,
@@ -208,9 +210,10 @@ def test_calibrated_scout_rejects_wrong_tier_bad_effort_and_missing_receipt() ->
             calibration_receipt_sha="not-a-sha",
         ).validate()
 
-    with pytest.raises(DomainSdkError, match="code batch_size"):
+    with pytest.raises(DomainSdkError, match="batch_size"):
         validate_tier1_policy(
             domain="code",
+            policy=CoverageBatchPolicy(5, 5),
             scout=_calibrated_scout(),
             mechanism="A_direct_triad",
             batch_size=6,
@@ -219,6 +222,7 @@ def test_calibrated_scout_rejects_wrong_tier_bad_effort_and_missing_receipt() ->
     with pytest.raises(DomainSdkError, match="Mechanism A"):
         validate_tier1_policy(
             domain="writing",
+            policy=GENERAL_BATCH_POLICY,
             scout=_calibrated_scout(),
             mechanism="summary_compressed_b",
             batch_size=5,
@@ -240,6 +244,7 @@ def test_incremental_coverage_o_delta_and_five_ingestion_done_meters() -> None:
         sensor_version="v1",
         policy_context_sha="pol1",
         domain="code",
+        policy=CoverageBatchPolicy(5, 5),
         scout=_calibrated_scout("terra-medium", "medium"),
     )
     assert plan["delta_chunks"] == 1
@@ -323,6 +328,7 @@ def test_incremental_coverage_with_no_targets_schedules_no_work() -> None:
         sensor_version="v1",
         policy_context_sha="pol1",
         domain="generic",
+        policy=GENERAL_BATCH_POLICY,
         scout=_calibrated_scout(),
     )
     assert plan["batches"] == []
@@ -346,6 +352,7 @@ def test_empty_byte_span_never_reports_ingestion_done_even_when_cached() -> None
         sensor_version="v1",
         policy_context_sha="pol1",
         domain="media",
+        policy=GENERAL_BATCH_POLICY,
         scout=_calibrated_scout(),
     )
     assert plan["total_chunks"] == 1
@@ -407,6 +414,7 @@ def test_cached_coverage_requires_qualified_probe_when_supplied(
         sensor_version="v1",
         policy_context_sha="pol1",
         domain="generic",
+        policy=GENERAL_BATCH_POLICY,
         scout=_calibrated_scout(),
         probe_evidence=evidence,
     )
@@ -448,3 +456,22 @@ def test_invalid_probe_evidence_is_rejected(overrides: dict[str, object], messag
             escalations_open=0,
             probe_evidence=_probe_evidence(**overrides),
         )
+
+
+def test_registered_policy_is_independent_of_domain_name():
+    for name in ('opaque-one', 'opaque-two', 'code', 'code-workflows'):
+        for limit in (5, 10):
+            policy = CoverageBatchPolicy(limit, limit)
+            plan = plan_incremental_coverage([], set(), sensor_version='1', policy_context_sha='policy',
+                                             domain=name, scout=_calibrated_scout(), policy=policy)
+            assert plan['policy']['batch_size'] == limit
+            validate_tier1_policy(domain=name, scout=_calibrated_scout(), mechanism='mechanism_a',
+                                  batch_size=limit, policy=policy)
+            with pytest.raises(DomainSdkError):
+                validate_tier1_policy(domain=name, scout=_calibrated_scout(), mechanism='mechanism_a',
+                                      batch_size=limit+1, policy=policy)
+    with pytest.raises(DomainSdkError):
+        CoverageBatchPolicy(True, 1)
+    with pytest.raises(DomainSdkError, match='unbound'):
+        plan_incremental_coverage([], set(), sensor_version='1', policy_context_sha='p',
+                                  domain='opaque', scout=_calibrated_scout())

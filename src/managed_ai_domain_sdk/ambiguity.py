@@ -16,11 +16,12 @@ claim, or decision across arbitrary domains:
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
+from .inquiry_wire import GraphRefV2, PerspectiveBasis, EvidenceGrade
 from .types import OPEN_UNKNOWN_SCHEMA, DomainSdkError, require, seal_document
 
 BOUNDED_UNCERTAINTY_TAG = "BOUNDED_UNCERTAINTY"
@@ -111,6 +112,46 @@ def _strictest_tier(first: EpistemicTier, second: EpistemicTier) -> EpistemicTie
 
 
 @dataclass(frozen=True)
+class VerifiedLocalResolution:
+    """Receiver's current read of the qualifying observation and decision use."""
+
+    unknown_id: str
+    candidate_id: str
+    claim_id: str
+    proposition: str
+    criterion: str
+    expected_basis: PerspectiveBasis
+    actual_basis: PerspectiveBasis
+    evidence_ref: GraphRefV2
+    excerpt: str
+    grade: EvidenceGrade
+    decision_use: GraphRefV2
+    receiver_receipt_ref: GraphRefV2
+    status: UnknownStatus
+
+
+@dataclass(frozen=True)
+class QualifiedLocalResolution:
+    """Reopenable receiver evidence, deliberately not part of the legacy wire shape."""
+
+    record: VerifiedLocalResolution
+    resolve: Callable[[GraphRefV2, PerspectiveBasis], VerifiedLocalResolution]
+
+    def matches(self, unknown: OpenUnknown) -> bool:
+        r = self.record
+        try:
+            live = self.resolve(r.receiver_receipt_ref, r.expected_basis)
+        except (DomainSdkError, PermissionError, LookupError):
+            return False
+        return (isinstance(live, VerifiedLocalResolution) and live == r
+                and r.actual_basis == r.expected_basis
+                and r.unknown_id == unknown.unknown_id and r.proposition == unknown.question
+                and r.status == unknown.status and r.excerpt == unknown.resolution_evidence
+                and bool(r.claim_id and r.criterion and r.excerpt.strip())
+                and r.grade != "PARTIAL_SLICE_INGESTED")
+
+
+@dataclass(frozen=True)
 class OpenUnknown:
     """Single tracked open unknown on a candidate finding's ambiguity frontier."""
 
@@ -130,6 +171,10 @@ class OpenUnknown:
     rule_id: str = ""
     line: int | None = None
     scope: str = "slice"
+    _qualification: QualifiedLocalResolution | None = field(default=None, repr=False, compare=False)
+
+    def qualified(self) -> bool:
+        return self._qualification is not None and self._qualification.matches(self)
 
     def validate(self) -> None:
         require(bool(self.unknown_id.strip()), "unknown_id must be non-empty")
@@ -166,7 +211,7 @@ class OpenUnknown:
         """Maximum epistemic tier permitted by this individual unknown."""
         if self.status in _FLIPPING_STATUSES or self.flips_candidate:
             return None
-        if self.status == UnknownStatus.resolved_confirmed:
+        if self.status == UnknownStatus.resolved_confirmed and self.qualified():
             return EpistemicTier.E1
         if self.resolvability == Resolvability.resolvable_in_repo:
             return None
@@ -204,7 +249,8 @@ class OpenUnknown:
         }
 
     def to_dict(self) -> dict[str, Any]:
-        cap = self.effective_tier_cap()
+        cap = (EpistemicTier.E1 if self.status == UnknownStatus.resolved_confirmed
+               else self.effective_tier_cap())
         return {
             "anchor": self.anchor,
             "bounded_uncertainty_note": self.bounded_uncertainty_note,
@@ -273,11 +319,13 @@ class AmbiguityFrontier:
         candidate_id: str = "candidate",
         domain: str = "generic",
         unknowns: Sequence[OpenUnknown] = (),
+        basis: PerspectiveBasis | None = None,
     ) -> None:
         require(bool(candidate_id.strip()), "candidate_id must be non-empty")
         require(bool(domain.strip()), "domain must be non-empty")
         self.candidate_id = candidate_id.strip()
         self.domain = domain.strip()
+        self.basis = basis
         self._unknowns: dict[str, OpenUnknown] = {}
         for item in unknowns:
             self.add(item)
@@ -285,6 +333,7 @@ class AmbiguityFrontier:
     def add(self, unknown: OpenUnknown) -> OpenUnknown:
         """Validate and add a new `OpenUnknown` to the frontier."""
         unknown.validate()
+        require(unknown._qualification is None, "attach proof through apply_qualified_return")
         require(
             unknown.unknown_id not in self._unknowns,
             f"duplicate unknown_id {unknown.unknown_id!r} on frontier {self.candidate_id!r}",
@@ -343,6 +392,7 @@ class AmbiguityFrontier:
             resolution_anchor=evidence_anchor.strip() or current.resolution_anchor,
             hop_index=current.hop_index if hop_index is None else hop_index,
             flips_candidate=resolved_flips,
+            _qualification=None,
         )
         updated.validate()
         self._unknowns[unknown_id] = updated
@@ -374,6 +424,7 @@ class AmbiguityFrontier:
             status=UnknownStatus.bounded_uncertainty,
             bounded_uncertainty_note=note.strip(),
             max_tier_cap=cap,
+            _qualification=None,
         )
         updated.validate()
         self._unknowns[unknown_id] = updated
@@ -384,7 +435,7 @@ class AmbiguityFrontier:
         return tuple(
             u
             for u in self._unknowns.values()
-            if u.status in _OPEN_LIKE_STATUSES
+            if (u.status in _OPEN_LIKE_STATUSES or not u.qualified())
             and u.resolvability == Resolvability.resolvable_in_repo
         )
 
@@ -393,7 +444,7 @@ class AmbiguityFrontier:
         return tuple(
             u
             for u in self._unknowns.values()
-            if u.status in _OPEN_LIKE_STATUSES
+            if (u.status in _OPEN_LIKE_STATUSES or (u.status == UnknownStatus.resolved_confirmed and not u.qualified()))
             and u.resolvability == Resolvability.resolvable_by_probe_or_test
         )
 
@@ -402,7 +453,7 @@ class AmbiguityFrontier:
         return tuple(
             u
             for u in self._unknowns.values()
-            if u.status in _OPEN_LIKE_STATUSES
+            if (u.status in _OPEN_LIKE_STATUSES or (u.status == UnknownStatus.resolved_confirmed and not u.qualified()))
             and u.resolvability == Resolvability.irreducible_static_boundary
         )
 
@@ -567,6 +618,28 @@ class AmbiguityFrontier:
             domain=str(raw.get("domain", "generic")),
             unknowns=unknowns,
         )
+
+
+def apply_qualified_return(frontier: AmbiguityFrontier, unknown_id: str, *,
+                           acceptance: QualifiedLocalResolution) -> OpenUnknown:
+    """Attach only the receiver-reopened proof on this candidate and proposition."""
+    current = frontier.get(unknown_id)
+    r = acceptance.record
+    require(frontier.basis is not None and frontier.basis == r.expected_basis, "frontier basis mismatch")
+    require(r.candidate_id == frontier.candidate_id and r.status in _RESOLVED_STATUSES,
+            "qualified return candidate or status mismatch")
+    require(current._qualification is None or current._qualification.record == r,
+            "different prior resolution")
+    if current.status in _RESOLVED_STATUSES:
+        require(current.status == r.status and current.resolution_evidence == r.excerpt,
+                "rehydration must match historical resolution")
+    updated = replace(current, status=r.status, resolution_evidence=r.excerpt,
+                      flips_candidate=r.status in _FLIPPING_STATUSES,
+                      _qualification=acceptance)
+    require(acceptance.matches(updated), "receiver did not qualify this resolution")
+    updated.validate()
+    frontier._unknowns[unknown_id] = updated
+    return updated
 
 
 @runtime_checkable

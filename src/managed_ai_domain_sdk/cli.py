@@ -38,6 +38,7 @@ from .attention import (
 )
 from .coverage import (
     CoverageTarget,
+    CoverageBatchPolicy,
     chunk_blob,
     compute_coverage_meters,
     plan_incremental_coverage,
@@ -229,7 +230,7 @@ def _check_lifecycle_and_coverage() -> tuple[bool, bool, CalibratedScoutSpec]:
     large_blob = "".join(f"row_{i:04d} content_payload_mid_{i}\n" for i in range(850))
     chunks = chunk_blob(large_blob)
     cached_key = AttestationKey(
-        "small.go", 0, sha256_text("package p\n"), "slice0", "v1", "pol1"
+        "small.txt", 0, sha256_text("sample record\n"), "slice0", "v1", "pol1"
     ).digest()
     scout = CalibratedScoutSpec(
         scout_tier=CALIBRATED_SCOUT_TIER,
@@ -239,14 +240,15 @@ def _check_lifecycle_and_coverage() -> tuple[bool, bool, CalibratedScoutSpec]:
     )
     cov = plan_incremental_coverage(
         [
-            CoverageTarget("small.go", "package p\n", "code", "slice0"),
-            CoverageTarget("big.go", large_blob, "code", "slice0"),
+            CoverageTarget("small.txt", "sample record\n", "generic", "slice0"),
+            CoverageTarget("big.txt", large_blob, "generic", "slice0"),
         ],
         {cached_key},
         sensor_version="v1",
         policy_context_sha="pol1",
-        domain="code",
+        domain="generic",
         scout=scout,
+        policy=CoverageBatchPolicy(5, 5),
     )
     coverage_ok = (
         verify_chunk_coverage(chunks, len(large_blob.encode()))
@@ -348,6 +350,7 @@ def _check_orientation_and_binding(scout: CalibratedScoutSpec) -> bool:
                 "scout": scout.to_dict(),
                 "mechanism": "A_direct_triad_with_repo_invariants",
                 "max_dimensions_per_prompt": 6,
+                "batch_policy": {"limit": 10, "default_size": 10},
             },
             "channels": [
                 {"sensor_id": "ch_brand", "tier": "tier0_deterministic"},
@@ -407,8 +410,8 @@ def _check_ambiguity_and_gate() -> bool:
     bounded = frontier.evaluate_promotion_gate()
     return (
         blocked["verdict"] == PromotionGateVerdict.BLOCK_UNRESOLVED_IN_REPO.value
-        and bounded["verdict"] == PromotionGateVerdict.PASS_BOUNDED_E2_E3.value
-        and bounded["max_allowed_epistemic_tier"] == EpistemicTier.E2.value
+        and bounded["verdict"] == PromotionGateVerdict.BLOCK_UNRESOLVED_IN_REPO.value
+        and bounded["max_allowed_epistemic_tier"] is None
         and len(bounded["bounded_uncertainty_attachments"]) == 1
     )
 

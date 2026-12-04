@@ -36,3 +36,6 @@ strict = true
 warn_unused_configs = true
 mypy_path = "src"
 packages = ["managed_ai_domain_sdk"]
+
+[tool.setuptools.package-data]
+managed_ai_domain_sdk = ["py.typed", "inquiry_schema.json"]

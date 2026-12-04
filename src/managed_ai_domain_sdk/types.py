@@ -30,8 +30,6 @@ CALIBRATED_SCOUT_TIER = "tier2_calibrated_scout"
 
 DEFAULT_MAX_CHUNK_BYTES = 12288
 DEFAULT_OVERLAP_BYTES = 1024
-CODE_MAX_BATCH_SIZE = 5
-GENERAL_MAX_BATCH_SIZE = 10
 MAX_LENS_DIMENSIONS = 10
 MAX_NYQUIST_Q = 4
 ALLOWED_SCOUT_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high"})
@@ -177,7 +175,7 @@ def strict_json_loads(
     *,
     label: str = "JSON",
     require_object: bool = True,
-) -> dict[str, Any]:
+) -> Any:
     """Decode strict UTF-8 JSON refusing duplicate keys and NaN/Infinity."""
     if isinstance(raw, bytes):
         try:
@@ -196,8 +194,6 @@ def strict_json_loads(
         raise DomainSdkError(f"{label}: invalid JSON ({exc})") from exc
     if require_object and not isinstance(parsed, dict):
         raise DomainSdkError(f"{label}: expected a top-level JSON object")
-    if not isinstance(parsed, dict):
-        raise DomainSdkError(f"{label}: expected a JSON object")
     return parsed
 
 
