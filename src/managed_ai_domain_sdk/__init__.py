@@ -1,7 +1,14 @@
-"""Public API for managed-ai-domain-sdk."""
+"""Public API for managed-ai-domain-sdk.
+
+Plug-in surface: `managed_ai_domain_sdk.contracts` (pure shapes: `domain-binding/1`,
+`managed-ai-plan-ir/1`, envelopes, loop control) and `managed_ai_domain_sdk.ports`
+(`DomainProvider`, `PlanCompilerPort`, the provider registry, conformance). The names
+below are kept for existing importers.
+"""
 
 from __future__ import annotations
 
+from . import contracts, ports
 from .ambiguity import (
     BOUNDED_UNCERTAINTY_TAG,
     AmbiguityExtractor,
@@ -129,6 +136,8 @@ from .types import (
 )
 
 __all__ = [
+    "contracts",
+    "ports",
     "ACTION_CAP_Q3_OR_SPLIT",
     "ACTION_COMPILE_TIER0",
     "ACTION_PRUNE_NOISY_COLLINEAR",

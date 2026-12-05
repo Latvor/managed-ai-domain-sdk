@@ -27,6 +27,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
+from . import contracts, ports
 from .types import (
     ECOSYSTEM_OWNERSHIP_SCHEMA,
     DomainSdkError,
@@ -681,10 +682,24 @@ class RepoOwnershipExtractor(Protocol):
 
 
 class OwnershipExtractorRegistry:
-    """Open registry for pluggable repository ownership extractors."""
+    """Deprecated view over `ports.registry.ProviderRegistry` for capability `ownership-extractor`.
 
-    def __init__(self) -> None:
-        self._extractors: dict[str, RepoOwnershipExtractor] = {}
+    Kept so existing callers keep working. Extractors registered here are stored in the
+    canonical registry under `(key, "ownership-extractor", "ecosystem-ownership/1", "1")`.
+    """
+
+    def __init__(self, registry: ports.ProviderRegistry | None = None) -> None:
+        self._registry = registry if registry is not None else ports.ProviderRegistry()
+
+    @property
+    def provider_registry(self) -> ports.ProviderRegistry:
+        return self._registry
+
+    @staticmethod
+    def _descriptor(key: str) -> contracts.ProviderDescriptor:
+        return contracts.ProviderDescriptor(
+            key, contracts.registration.OWNERSHIP_EXTRACTOR, ECOSYSTEM_OWNERSHIP_SCHEMA, "1"
+        )
 
     def register(
         self,
@@ -700,17 +715,21 @@ class OwnershipExtractorRegistry:
             f"extractor for {norm!r} must implement RepoOwnershipExtractor.extract_repo(...)",
         )
         if not overwrite:
-            require(norm not in self._extractors, f"extractor already registered for {norm!r}")
-        self._extractors[norm] = extractor
+            require(
+                norm not in self.registered_keys(), f"extractor already registered for {norm!r}"
+            )
+        self._registry.register(self._descriptor(norm), extractor, overwrite=True)
 
     def get(self, key: str) -> RepoOwnershipExtractor:
         norm = key.strip().lower()
-        if norm not in self._extractors:
+        entry = self._registry.find(norm, contracts.registration.OWNERSHIP_EXTRACTOR)
+        if entry is None:
             raise DomainSdkError(
                 f"no ownership extractor registered for {norm!r}; "
-                f"available={sorted(self._extractors.keys())}"
+                f"available={list(self.registered_keys())}"
             )
-        return self._extractors[norm]
+        extractor: RepoOwnershipExtractor = entry.provider
+        return extractor
 
     def registered_keys(self) -> tuple[str, ...]:
-        return tuple(sorted(self._extractors.keys()))
+        return self._registry.provider_ids(contracts.registration.OWNERSHIP_EXTRACTOR)

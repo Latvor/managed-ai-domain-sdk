@@ -1,10 +1,11 @@
-"""Canonical shared Recursive Sensor-Discovery Binding composing `profiling.py sensor-discovery`."""
+"""Canonical shared Recursive Sensor-Discovery Binding composing `profiling.py sensor-discovery`.
+
+Validation here is pure. Locating and running the profiling producer is delegated to
+`adapters.profiling_sensor`, which is imported only when one of those functions is called.
+"""
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -12,25 +13,21 @@ from typing import Any
 from .types import (
     ALLOWED_MECHANISMS,
     CALIBRATED_SCOUT_TIER,
-    CREATE_NO_WINDOW,
     DEFAULT_MAX_CHUNK_BYTES,
     MAX_LENS_DIMENSIONS,
     MAX_NYQUIST_Q,
     SENSOR_BINDING_SCHEMA,
     SENSOR_REGISTRY_FORMAT,
     CalibratedScoutSpec,
-    DomainSdkError,
     require,
     seal_document,
-    strict_json_loads,
 )
 
-REQUIRED_PROFILING_OPS: tuple[str, ...] = (
-    "plan-delta",
-    "nyquist-gate",
-    "harvest-collisions",
-    "register-sensor",
-)
+# Re-exported for importers that read these names from this module.
+from .types import CREATE_NO_WINDOW as CREATE_NO_WINDOW
+from .types import REQUIRED_PROFILING_OPS as REQUIRED_PROFILING_OPS
+from .types import DomainSdkError as DomainSdkError
+from .types import strict_json_loads as strict_json_loads
 
 ACTION_COMPILE_TIER0 = "compile_to_tier0"
 ACTION_RETAIN_Q4 = "retain_q4"
@@ -198,17 +195,9 @@ def validate_sensor_binding(
 
 def locate_profiling_cli(anchor_dir: Path | None = None) -> Path | None:
     """Locate sibling `profiling/trunk/profiling.py` via PROFILING_CLI or ancestor scan."""
-    env_cli = os.environ.get("PROFILING_CLI")
-    if env_cli:
-        cand = Path(env_cli).expanduser()
-        if cand.is_file():
-            return cand
-    base = (anchor_dir or Path(__file__).resolve().parents[2]).resolve()
-    for ancestor in base.parents[:4]:
-        cand = ancestor / "profiling" / "trunk" / "profiling.py"
-        if cand.is_file():
-            return cand
-    return None
+    from . import adapters
+
+    return adapters.profiling_sensor.locate_profiling_cli(anchor_dir)
 
 
 def invoke_profiling_sensor_discovery(
@@ -218,32 +207,8 @@ def invoke_profiling_sensor_discovery(
     profiling_cli: Path | None = None,
 ) -> dict[str, Any]:
     """Delegate to `profiling.py sensor-discovery <op>` with CREATE_NO_WINDOW and strict JSON."""
-    allowed = (*REQUIRED_PROFILING_OPS, "self-check")
-    require(operation in allowed, f"unsupported sensor-discovery operation {operation!r}")
-    label = f"profiling sensor-discovery {operation}"
-    cli = profiling_cli or locate_profiling_cli()
-    require(cli is not None and cli.is_file(), f"{label}: profiling.py not found; set PROFILING_CLI")
-    assert cli is not None
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-B", "-X", "utf8", str(cli), "sensor-discovery", operation, *extra_args],
-            capture_output=True,
-            check=False,
-            creationflags=CREATE_NO_WINDOW,
-        )
-    except OSError as exc:
-        raise DomainSdkError(f"{label}: could not run probe ({exc})") from exc
-    require(
-        proc.returncode == 0,
-        f"{label}: probe failed (exit {proc.returncode}): "
-        f"{proc.stderr.decode('utf-8', errors='replace').strip()}",
+    from . import adapters
+
+    return adapters.profiling_sensor.invoke_profiling_sensor_discovery(
+        operation, extra_args, profiling_cli=profiling_cli
     )
-    require(bool(proc.stdout.strip()), f"{label}: empty probe output")
-    try:
-        result = strict_json_loads(proc.stdout)
-    except DomainSdkError as exc:
-        raise DomainSdkError(f"{label}: invalid probe output ({exc})") from exc
-    require(bool(result), f"{label}: empty probe output")
-    if operation == "self-check":
-        require(result.get("all_passed") is True, f"{label}: probe failed self-check")
-    return result

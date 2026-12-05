@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
+from . import contracts, ports
 from .inquiry_wire import GraphRefV2, PerspectiveBasis, EvidenceGrade
 from .types import OPEN_UNKNOWN_SCHEMA, DomainSdkError, require, seal_document
 
@@ -657,10 +658,24 @@ class AmbiguityExtractor(Protocol):
 
 
 class AmbiguityExtractorRegistry:
-    """Open registry binding vertical-domain ambiguity extractors without SDK coupling."""
+    """Deprecated view over `ports.registry.ProviderRegistry` for capability `ambiguity-extractor`.
 
-    def __init__(self) -> None:
-        self._extractors: dict[str, AmbiguityExtractor] = {}
+    Kept so existing callers keep working. Extractors registered here are stored in the
+    canonical registry under `(key, "ambiguity-extractor", "open-unknown/1", "1")`.
+    """
+
+    def __init__(self, registry: ports.ProviderRegistry | None = None) -> None:
+        self._registry = registry if registry is not None else ports.ProviderRegistry()
+
+    @property
+    def provider_registry(self) -> ports.ProviderRegistry:
+        return self._registry
+
+    @staticmethod
+    def _descriptor(key: str) -> contracts.ProviderDescriptor:
+        return contracts.ProviderDescriptor(
+            key, contracts.registration.AMBIGUITY_EXTRACTOR, OPEN_UNKNOWN_SCHEMA, "1"
+        )
 
     def register(
         self,
@@ -676,20 +691,24 @@ class AmbiguityExtractorRegistry:
             f"extractor for {norm!r} must implement AmbiguityExtractor.extract(...)",
         )
         if not overwrite:
-            require(norm not in self._extractors, f"extractor already registered for {norm!r}")
-        self._extractors[norm] = extractor
+            require(
+                norm not in self.registered_keys(), f"extractor already registered for {norm!r}"
+            )
+        self._registry.register(self._descriptor(norm), extractor, overwrite=True)
 
     def get(self, key: str) -> AmbiguityExtractor:
         norm = key.strip().lower()
-        if norm not in self._extractors:
+        entry = self._registry.find(norm, contracts.registration.AMBIGUITY_EXTRACTOR)
+        if entry is None:
             raise DomainSdkError(
                 f"no ambiguity extractor registered for {norm!r}; "
-                f"available={sorted(self._extractors.keys())}"
+                f"available={list(self.registered_keys())}"
             )
-        return self._extractors[norm]
+        extractor: AmbiguityExtractor = entry.provider
+        return extractor
 
     def registered_keys(self) -> tuple[str, ...]:
-        return tuple(sorted(self._extractors.keys()))
+        return self._registry.provider_ids(contracts.registration.AMBIGUITY_EXTRACTOR)
 
     def extract_to_frontier(
         self,
@@ -716,7 +735,7 @@ class AmbiguityExtractorRegistry:
         )
 
 
-_DEFAULT_EXTRACTOR_REGISTRY = AmbiguityExtractorRegistry()
+_DEFAULT_EXTRACTOR_REGISTRY = AmbiguityExtractorRegistry(ports.default_registry())
 
 
 def register_ambiguity_extractor(
@@ -730,5 +749,5 @@ def register_ambiguity_extractor(
 
 
 def get_default_extractor_registry() -> AmbiguityExtractorRegistry:
-    """Return the process-wide domain-neutral `AmbiguityExtractorRegistry`."""
+    """Deprecated: return the process-wide view over `ports.registry.default_registry()`."""
     return _DEFAULT_EXTRACTOR_REGISTRY

@@ -8,7 +8,10 @@ Subcommands:
     coverage-meters INPUT.json [--out FILE]
     promotion-gate INPUT.json [--requested-tier E1|E2|E3] [--out FILE]
     ecosystem-ownership-check INPUT.json [--fail-on-findings] [--out FILE]
+    validate-binding REPO_DIR [--out FILE]
     self-check [--out FILE]
+
+The self-check uses neutral synthetic fixtures; it names no vertical domain or model.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from . import contracts, ports
 from .ambiguity import (
     AmbiguityFrontier,
     EpistemicTier,
@@ -205,23 +209,23 @@ def run_ecosystem_ownership_check(raw: dict[str, Any]) -> dict[str, Any]:
 
 def _check_lifecycle_and_coverage() -> tuple[bool, bool, CalibratedScoutSpec]:
     lc = validate_lifecycle_plan(
-        domain_id="products",
+        domain_id="alpha",
         stages=LIFECYCLE_STAGES,
         lenses=[
             FocusedLensSpec(
-                "lens_claim", "probe-and-enrich", ("claim_honesty", "evidence_pin"), "products"
+                "lens_claim", "probe-and-enrich", ("claim_honesty", "evidence_pin"), "alpha"
             ),
-            FocusedLensSpec("lens_copy", "validate-and-settle", ("register_fit",), "writing"),
+            FocusedLensSpec("lens_copy", "validate-and-settle", ("register_fit",), "beta"),
         ],
         seams=[
             SeamOwnershipSpec(
                 decision_variable="access_mode",
-                supplying_owner="products",
-                consuming_domains=("writing",),
+                supplying_owner="alpha",
+                consuming_domains=("beta",),
                 seam_contract="access-policy/1",
             )
         ],
-        crossed_domains=("products", "writing"),
+        crossed_domains=("alpha", "beta"),
         composed_entry_bytes=52_000,
         max_phi_g=0.40,
     )
@@ -234,7 +238,7 @@ def _check_lifecycle_and_coverage() -> tuple[bool, bool, CalibratedScoutSpec]:
     ).digest()
     scout = CalibratedScoutSpec(
         scout_tier=CALIBRATED_SCOUT_TIER,
-        model_id="gpt-6.2-sol",
+        model_id="synthetic-scout",
         effort="low",
         calibration_receipt_sha="b" * 64,
     )
@@ -304,11 +308,11 @@ def _check_orientation_and_binding(scout: CalibratedScoutSpec) -> bool:
         {
             "schema": "cluster-orientation-cue/1",
             "crossing_level": "implicit-domain",
-            "from_clusters": ["domain:writing"],
-            "entered_cluster": "domain:products",
+            "from_clusters": ["domain:beta"],
+            "entered_cluster": "domain:alpha",
             "pinned_edition": "ed-1",
             "trigger_witness": "pricing-cta",
-            "authoritative_entry_sources": [{"ref": "products/entry.md", "sha256": "a" * 64}],
+            "authoritative_entry_sources": [{"ref": "alpha/entry.md", "sha256": "a" * 64}],
             "attention_recipe": "read-entry",
             "composition_mode_hint": "mode_1_single_agent_composed_orientation",
             "required_before_commit": True,
@@ -317,20 +321,20 @@ def _check_orientation_and_binding(scout: CalibratedScoutSpec) -> bool:
     receipt = validate_orientation_receipt(
         {
             "schema": "orientation-receipt/1",
-            "oriented_clusters": ["domain:products"],
-            "crossed_clusters": ["domain:writing", "domain:products"],
+            "oriented_clusters": ["domain:alpha"],
+            "crossed_clusters": ["domain:beta", "domain:alpha"],
             "entry_sources_read": [
-                {"cluster_id": "domain:products", "ref": "products/entry.md", "sha256": "a" * 64}
+                {"cluster_id": "domain:alpha", "ref": "alpha/entry.md", "sha256": "a" * 64}
             ],
             "applicable_invariants": ["access-honesty"],
-            "seam_ownership": {"access_mode": "domain:products"},
+            "seam_ownership": {"access_mode": "domain:alpha"},
             "prior_override_check": "none",
         }
     )
     sb = validate_sensor_binding(
         {
             "schema": "domain-sdk-sensor-binding/1",
-            "domain_id": "writing",
+            "domain_id": "beta",
             "profiling_engine": {
                 "command": "sensor-discovery",
                 "registry_format": "sensor-registry/1",
@@ -420,12 +424,12 @@ def _check_ecosystem_ownership() -> bool:
     clean = evaluate_ecosystem_ownership(
         [
             RepoOwnershipDescriptor(
-                repo_id="presentation-core",
+                repo_id="platform-core",
                 registered=True,
                 role=OwnershipRole.horizontal_platform,
                 scope_boundary=ScopeBoundarySpec(
                     role=OwnershipRole.horizontal_platform,
-                    declared_summary="Domain-neutral presentation language",
+                    declared_summary="Domain-neutral platform vocabulary",
                     forbidden_scope_tokens=("vertical_pack/",),
                 ),
                 module_paths=("src/registry.mod", "src/tokens.mod"),
@@ -450,7 +454,7 @@ def _check_ecosystem_ownership() -> bool:
     drift = evaluate_ecosystem_ownership(
         [
             RepoOwnershipDescriptor(
-                repo_id="presentation-core",
+                repo_id="platform-core",
                 registered=True,
                 role=OwnershipRole.horizontal_platform,
                 hardcoded_vertical_modalities=("mod_a", "mod_b", "mod_c"),
@@ -473,6 +477,76 @@ def _check_ecosystem_ownership() -> bool:
     )
 
 
+def _synthetic_binding() -> dict[str, Any]:
+    return {
+        "format": contracts.BINDING_FORMAT,
+        "domain": "alpha",
+        "edition": "self-check",
+        "ports": {
+            "intake": {
+                "entry": "bindings/intake.py:observe",
+                "contract": contracts.PORT_CONTRACTS["intake"],
+                "effects": ["read"],
+            },
+            "propose": {
+                "entry": "bindings/propose.py:propose",
+                "contract": contracts.PORT_CONTRACTS["propose"],
+                "compiler": "example-backend/1@self-check",
+                "effects": ["pure"],
+            },
+            "evidence": {"status": contracts.UNSUPPORTED},
+            "publish": {"status": contracts.UNSUPPORTED, "reason": "no publication target"},
+        },
+        "conformance": "bindings/conformance/",
+    }
+
+
+def _synthetic_plan(observation_sha: str, op: str = "graph.read") -> contracts.PlanIR:
+    pin = contracts.ObservationPin("synthetic", "observation", 1, observation_sha)
+    return contracts.PlanIR(
+        domain_id="alpha",
+        scope="self_check",
+        registration_ref="registration:alpha@1",
+        steps=(
+            contracts.PlanStepIR("read", op, "read", inputs=(pin.ref,)),
+            contracts.PlanStepIR("note", "tool:annotate", "pure", inputs=("read",)),
+        ),
+        limits=contracts.PlanLimits(nodes=8, steps=4),
+        inputs=(pin,),
+        returns=("note",),
+    )
+
+
+def _check_contracts_and_ports() -> bool:
+    good = contracts.validate_binding_document(_synthetic_binding())
+    missing = _synthetic_binding()
+    del missing["ports"]["evidence"]
+    missing_errors, _ = contracts.binding_errors(missing)
+
+    plan_a = _synthetic_plan("1" * 64)
+    plan_b = _synthetic_plan("2" * 64)
+    try:
+        ports.ProviderRegistry().select_compiler(plan_a)
+    except contracts.PlanRefused as exc:
+        unowned_code = exc.code
+    else:
+        unowned_code = ""
+    control = contracts.ControlInput(
+        observation_complete=False, allocation_class="standard", remaining_budget=1
+    )
+    held = contracts.narrow_admission(control, contracts.Proceed("work", "ready"))
+    return (
+        contracts.supported_ports(good) == ("intake", "propose")
+        and any("ports.evidence is missing" in item for item in missing_errors)
+        and plan_a.validate().plan_digest() == _synthetic_plan("1" * 64).plan_digest()
+        and plan_a.plan_digest() != plan_b.plan_digest()
+        and plan_a.families() == frozenset({"graph.", "tool:"})
+        and unowned_code == "identity-or-op"
+        and held.outcome == "hold"
+        and held.reason == "observation-incomplete"
+    )
+
+
 def run_self_check() -> tuple[int, dict[str, Any]]:
     """Deterministic end-to-end invariant check across all SDK modules."""
     lifecycle_ok, coverage_ok, scout = _check_lifecycle_and_coverage()
@@ -480,6 +554,7 @@ def run_self_check() -> tuple[int, dict[str, Any]]:
     binding_ok = _check_orientation_and_binding(scout)
     ambiguity_ok = _check_ambiguity_and_gate()
     ownership_ok = _check_ecosystem_ownership()
+    ports_ok = _check_contracts_and_ports()
     all_ok = (
         lifecycle_ok
         and coverage_ok
@@ -487,6 +562,7 @@ def run_self_check() -> tuple[int, dict[str, Any]]:
         and binding_ok
         and ambiguity_ok
         and ownership_ok
+        and ports_ok
     )
     doc = seal_document(
         {
@@ -494,6 +570,7 @@ def run_self_check() -> tuple[int, dict[str, Any]]:
             "checks": {
                 "ambiguity_frontier_and_promotion_gate": ambiguity_ok,
                 "attention_symmetry_conservation_cost": attention_ok,
+                "contracts_and_ports": ports_ok,
                 "coverage_o_delta_and_meters": coverage_ok,
                 "ecosystem_ownership_eo1_to_eo5": ownership_ok,
                 "lifecycle_4stage_and_seams": lifecycle_ok,
@@ -565,6 +642,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_own.add_argument("--out", help="optional JSON output path")
 
+    p_bind = sub.add_parser(
+        "validate-binding",
+        help="check a vertical repository's domain-binding/1 plug-in surface",
+    )
+    p_bind.add_argument("repo_dir", help="path to the vertical domain repository root")
+    p_bind.add_argument("--out", help="optional JSON output path")
+
     p_chk = sub.add_parser(
         "self-check", help="run deterministic invariant self-check across all SDK modules"
     )
@@ -604,6 +688,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         if args.fail_on_findings and not doc["passed"]:
             return 1
         return 0
+    if args.command == "validate-binding":
+        doc = ports.validate_binding(Path(args.repo_dir))
+        _emit(doc, args.out)
+        return 0 if doc["passed"] else 1
     code, doc = run_self_check()
     _emit(doc, args.out)
     return code

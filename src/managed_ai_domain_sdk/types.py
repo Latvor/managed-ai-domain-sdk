@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import subprocess
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -73,9 +72,17 @@ ALLOWED_MECHANISMS: frozenset[str] = frozenset(
     }
 )
 
-CREATE_NO_WINDOW: int = (
-    getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
+REQUIRED_PROFILING_OPS: tuple[str, ...] = (
+    "plan-delta",
+    "nyquist-gate",
+    "harvest-collisions",
+    "register-sensor",
 )
+
+# Windows process-creation flag kept as a plain value for existing importers.
+# This module never starts processes; process launch lives in
+# `managed_ai_domain_sdk.adapters.profiling_sensor`.
+CREATE_NO_WINDOW: int = 0x08000000 if sys.platform == "win32" else 0
 
 
 class DomainSdkError(ValueError):
@@ -202,12 +209,15 @@ def strict_json_dumps(doc: Mapping[str, Any], *, indent: int | None = 2) -> str:
     return json.dumps(doc, sort_keys=True, indent=indent, allow_nan=False)
 
 
+def canonical_json_bytes(doc: Any) -> bytes:
+    """Sorted-key compact UTF-8 JSON used for content digests (NaN/Infinity refused)."""
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
 def seal_document(doc: Mapping[str, Any]) -> dict[str, Any]:
     """Attach canonical content_sha256 over the sorted compact JSON representation."""
     payload = {k: v for k, v in doc.items() if k != "content_sha256"}
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(
-        "utf-8"
-    )
+    canonical = canonical_json_bytes(payload)
     sealed = dict(payload)
     sealed["content_sha256"] = sha256_bytes(canonical)
     return sealed
