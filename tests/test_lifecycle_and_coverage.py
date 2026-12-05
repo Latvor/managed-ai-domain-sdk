@@ -475,3 +475,136 @@ def test_registered_policy_is_independent_of_domain_name():
     with pytest.raises(DomainSdkError, match='unbound'):
         plan_incremental_coverage([], set(), sensor_version='1', policy_context_sha='p',
                                   domain='opaque', scout=_calibrated_scout())
+
+
+_ASCII_MULTILINE_40 = "".join(f"line {i:03d} of the multiline ascii body\n" for i in range(40))
+_PROGRESS_GRID_CORPORA = {
+    "ascii_multiline": "".join(f"line {i} some multiline ascii text here\n" for i in range(120)),
+    "cli_rows": "".join(f"row_{i:04d} content_payload_mid_{i}\n" for i in range(850)),
+    "mixed_utf8_multiline": "".join(
+        f"été {i} \U0001F600 résumé\n" for i in range(150)
+    ),
+    "cjk_no_newline": "中文" * 600,
+    "emoji_no_newline": "\U0001F600" * 400,
+    "ascii_no_newline": "x" * 2000,
+}
+
+
+def _forward_aligned_limit(raw: bytes, offset: int) -> int:
+    pos = min(len(raw), offset)
+    while pos < len(raw) and (raw[pos] & 0xC0) == 0x80:
+        pos += 1
+    return pos
+
+
+def _assert_strict_progress_cover(chunks: list, raw: bytes, max_chunk_bytes: int) -> None:
+    assert verify_chunk_coverage(chunks, len(raw)) is True
+    assert len(chunks) <= len(raw)
+    for prev, cur in zip(chunks, chunks[1:], strict=False):
+        assert cur.start_byte <= prev.end_byte
+        assert cur.end_byte > prev.end_byte
+    for chunk in chunks:
+        assert chunk.end_byte <= _forward_aligned_limit(raw, chunk.start_byte + max_chunk_bytes)
+        assert "�" not in chunk.text
+        assert chunk.text.encode("utf-8") == raw[chunk.start_byte:chunk.end_byte]
+
+
+def test_chunk_blob_end_progress_when_overlap_exceeds_half_on_multiline() -> None:
+    raw = _ASCII_MULTILINE_40.encode("utf-8")
+    chunks = chunk_blob(_ASCII_MULTILINE_40, max_chunk_bytes=64, overlap_bytes=34)
+    _assert_strict_progress_cover(chunks, raw, 64)
+    assert [(c.start_byte, c.end_byte) for c in chunks[:3]] == [(0, 37), (3, 67), (33, 74)]
+
+
+@pytest.mark.parametrize("corpus", sorted(_PROGRESS_GRID_CORPORA))
+def test_chunk_blob_strict_end_progress_for_every_admitted_overlap(corpus: str) -> None:
+    content = _PROGRESS_GRID_CORPORA[corpus]
+    raw = content.encode("utf-8")
+    for max_chunk_bytes in (64, 65, 96, 128, 300, 1024):
+        for overlap_bytes in range(max_chunk_bytes):
+            chunks = chunk_blob(
+                content, max_chunk_bytes=max_chunk_bytes, overlap_bytes=overlap_bytes
+            )
+            _assert_strict_progress_cover(chunks, raw, max_chunk_bytes)
+
+
+def test_chunk_blob_end_progress_when_next_start_sits_inside_previous_wide_chars() -> None:
+    content = (
+        "aaaéa\U0001F600aaaa\U0001F600aaaaaaéaéaaaaaéé中éaa\n"
+        "a\né中a\U0001F600aaaéaaéa"
+    )
+    raw = content.encode("utf-8")
+    assert len(raw) == 68
+    chunks = chunk_blob(content, max_chunk_bytes=64, overlap_bytes=63)
+    _assert_strict_progress_cover(chunks, raw, 64)
+
+
+def test_verify_chunk_coverage_still_rejects_repeated_end_and_gap() -> None:
+    from managed_ai_domain_sdk import BlobChunk, sha256_bytes
+
+    raw = _ASCII_MULTILINE_40.encode("utf-8")
+    total = len(raw)
+
+    def chunk(index: int, start: int, end: int) -> BlobChunk:
+        return BlobChunk(index, start, end, sha256_bytes(raw[start:end]), "")
+
+    repeated_end = [chunk(0, 0, 37), chunk(1, 3, 37), chunk(2, 30, total)]
+    gap = [chunk(0, 0, 37), chunk(1, 40, total)]
+    assert verify_chunk_coverage(repeated_end, total) is False
+    assert verify_chunk_coverage(gap, total) is False
+    assert verify_chunk_coverage([chunk(0, 0, 37), chunk(1, 30, total)], total) is True
+
+
+def test_chunk_blob_keeps_base_verified_boundaries() -> None:
+    from managed_ai_domain_sdk import sha256_bytes
+
+    within_half = chunk_blob(_ASCII_MULTILINE_40, max_chunk_bytes=64, overlap_bytes=16)
+    expected_within_half = [(0, 37)] + [(37 * k - 16, 37 * k + 37) for k in range(1, 40)]
+    assert [(c.start_byte, c.end_byte) for c in within_half] == expected_within_half
+
+    no_newline = chunk_blob("x" * 300, max_chunk_bytes=64, overlap_bytes=50)
+    expected_no_newline = [(14 * k, 14 * k + 64) for k in range(17)] + [(238, 300)]
+    assert [(c.start_byte, c.end_byte) for c in no_newline] == expected_no_newline
+    assert [c.chunk_index for c in no_newline] == list(range(18))
+
+    rows = "".join(f"row_{i:04d} content_payload_mid_{i}\n" for i in range(850))
+    default_chunks = chunk_blob(rows)
+    assert [(c.start_byte, c.end_byte) for c in default_chunks] == [
+        (0, 12265),
+        (11241, 23518),
+        (22494, 27940),
+    ]
+    raw_rows = rows.encode("utf-8")
+    assert [c.chunk_blob_hash for c in default_chunks] == [
+        sha256_bytes(raw_rows[c.start_byte:c.end_byte]) for c in default_chunks
+    ]
+
+
+def test_incremental_coverage_plans_every_admitted_overlap_on_multiline_content() -> None:
+    target = CoverageTarget("notes.md", _ASCII_MULTILINE_40, "generic", "slice1")
+    plan = plan_incremental_coverage(
+        [target],
+        set(),
+        sensor_version="v1",
+        policy_context_sha="pol1",
+        domain="generic",
+        policy=GENERAL_BATCH_POLICY,
+        scout=_calibrated_scout(),
+        max_chunk_bytes=64,
+        overlap_bytes=34,
+    )
+    expected = chunk_blob(_ASCII_MULTILINE_40, max_chunk_bytes=64, overlap_bytes=34)
+    assert plan["total_chunks"] == len(expected)
+
+    with pytest.raises(DomainSdkError):
+        plan_incremental_coverage(
+            [target],
+            set(),
+            sensor_version="v1",
+            policy_context_sha="pol1",
+            domain="generic",
+            policy=GENERAL_BATCH_POLICY,
+            scout=_calibrated_scout(),
+            max_chunk_bytes=64,
+            overlap_bytes=64,
+        )

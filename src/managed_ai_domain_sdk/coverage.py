@@ -84,14 +84,17 @@ def chunk_blob(
 
     chunks: list[BlobChunk] = []
     start = 0
+    prev_end = 0
     idx = 0
     while start < total:
         hard_end = min(total, start + max_chunk_bytes)
         if hard_end < total:
             aligned = _align_utf8(raw, hard_end, forward=False)
-            nl = raw.rfind(b"\n", start + max_chunk_bytes // 2, aligned)
+            # A newline before the previous end would repeat that end; search past it.
+            nl = raw.rfind(b"\n", max(start + max_chunk_bytes // 2, prev_end), aligned)
             end = (nl + 1) if nl != -1 else aligned
-            if end <= start:
+            # start <= prev_end after the first chunk, so this also covers end <= start.
+            if end <= prev_end:
                 end = _align_utf8(raw, hard_end, forward=True)
         else:
             end = total
@@ -107,8 +110,17 @@ def chunk_blob(
         )
         if end >= total:
             break
+        prev_end = end
         nxt = _align_utf8(raw, max(start + 1, end - overlap_bytes), forward=False)
         start = nxt if nxt > start else end
+        # The next chunk can end no later than the forward-aligned start + max_chunk_bytes;
+        # step start forward by whole characters until that bound passes prev_end.
+        while (
+            start < prev_end
+            and start + max_chunk_bytes < total
+            and _align_utf8(raw, start + max_chunk_bytes, forward=True) <= prev_end
+        ):
+            start = _align_utf8(raw, start + 1, forward=True)
         idx += 1
     return chunks
 
