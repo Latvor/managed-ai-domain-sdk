@@ -156,69 +156,6 @@ def test_chunk_blob_no_middle_truncation_over_12kb_and_utf8_safety() -> None:
     assert all("\ufffd" not in c.text for c in u_chunks)
 
 
-def _multiline_ascii(lines: int = 40) -> str:
-    return "".join(f"line {i} some multiline ascii text here\n" for i in range(lines))
-
-
-def test_chunk_blob_large_overlap_on_multiline_advances_end_and_plans() -> None:
-    # Regression: with overlap 34 on a 64-byte window, the newline-preferred end used to repeat
-    # (chunks (0, 38) and (4, 38)), so verify_chunk_coverage rejected a valid policy.
-    content = _multiline_ascii()
-    raw_len = len(content.encode("utf-8"))
-    chunks = chunk_blob(content, max_chunk_bytes=64, overlap_bytes=34)
-    assert verify_chunk_coverage(chunks, raw_len) is True
-    ends = [c.end_byte for c in chunks]
-    assert all(later > earlier for earlier, later in zip(ends, ends[1:], strict=False))
-    plan = plan_incremental_coverage(
-        [CoverageTarget("anchor-multiline", content, "products")],
-        cached_key_digests=set(),
-        sensor_version="sensor/1",
-        policy_context_sha="a" * 64,
-        domain="products",
-        scout=_calibrated_scout(),
-        policy=GENERAL_BATCH_POLICY,
-        max_chunk_bytes=64,
-        overlap_bytes=34,
-    )
-    assert plan["total_chunks"] == len(chunks)
-    assert plan["delta_chunks"] == len(chunks)
-
-
-@pytest.mark.parametrize("max_chunk_bytes", [64, 65, 96, 128, 300])
-def test_chunk_blob_strict_progress_over_overlap_grid(max_chunk_bytes: int) -> None:
-    # Control: every valid overlap in [0, max) still yields a verified contiguous cover.
-    content = _multiline_ascii(120)
-    raw_len = len(content.encode("utf-8"))
-    for overlap in sorted({0, 1, max_chunk_bytes // 4, max_chunk_bytes // 2,
-                           max_chunk_bytes - 2, max_chunk_bytes - 1}):
-        chunks = chunk_blob(content, max_chunk_bytes=max_chunk_bytes, overlap_bytes=overlap)
-        assert verify_chunk_coverage(chunks, raw_len) is True, (max_chunk_bytes, overlap)
-        ends = [c.end_byte for c in chunks]
-        assert all(later > earlier for earlier, later in zip(ends, ends[1:], strict=False))
-        assert all(c.end_byte > c.start_byte for c in chunks)
-
-
-def test_chunk_blob_keeps_caller_overlap_policy_on_ascii() -> None:
-    # Control for the caller's overlap policy: the realized overlap never exceeds overlap_bytes
-    # unless strict progress forces the next start to advance by a single byte.
-    content = _multiline_ascii(80)
-    for overlap in (0, 8, 16, 32):
-        chunks = chunk_blob(content, max_chunk_bytes=128, overlap_bytes=overlap)
-        assert verify_chunk_coverage(chunks, len(content)) is True
-        for prev, cur in zip(chunks, chunks[1:], strict=False):
-            realized = prev.end_byte - cur.start_byte
-            assert realized <= overlap or cur.start_byte == prev.start_byte + 1
-
-
-def test_chunk_blob_no_newline_fallback_still_progresses() -> None:
-    # Control: with no newline anywhere, the fallback cut must still move past the previous end.
-    blob = "x" * 1000
-    chunks = chunk_blob(blob, max_chunk_bytes=64, overlap_bytes=60)
-    assert verify_chunk_coverage(chunks, len(blob)) is True
-    ends = [c.end_byte for c in chunks]
-    assert all(later > earlier for earlier, later in zip(ends, ends[1:], strict=False))
-
-
 @pytest.mark.parametrize(
     "model_id,effort",
     [

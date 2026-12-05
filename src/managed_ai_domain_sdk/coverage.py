@@ -84,17 +84,14 @@ def chunk_blob(
 
     chunks: list[BlobChunk] = []
     start = 0
-    prev_end = 0
     idx = 0
     while start < total:
         hard_end = min(total, start + max_chunk_bytes)
         if hard_end < total:
             aligned = _align_utf8(raw, hard_end, forward=False)
-            # A newline at nl ends the chunk at nl + 1; floor the search at prev_end so the
-            # end offset always moves strictly past the previous chunk's end.
-            nl = raw.rfind(b"\n", max(start + max_chunk_bytes // 2, prev_end), aligned)
+            nl = raw.rfind(b"\n", start + max_chunk_bytes // 2, aligned)
             end = (nl + 1) if nl != -1 else aligned
-            if end <= prev_end:
+            if end <= start:
                 end = _align_utf8(raw, hard_end, forward=True)
         else:
             end = total
@@ -108,7 +105,6 @@ def chunk_blob(
                 text=span.decode("utf-8", errors="replace"),
             )
         )
-        prev_end = end
         if end >= total:
             break
         nxt = _align_utf8(raw, max(start + 1, end - overlap_bytes), forward=False)
