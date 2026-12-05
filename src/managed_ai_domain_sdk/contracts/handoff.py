@@ -26,7 +26,11 @@ Fail-closed rules enforced here:
   an explicit adapter the route lists as verified, so an ungraded discovery receipt cannot
   pose as a graded finding;
 * an identical redelivery is a replay; a different envelope for the same delivery
-  identity is a conflict.
+  identity is a conflict;
+* a receiver binding an intent to its committed edition states the guard it committed
+  under: the intent's integer `expected_version`, or the explicit create-only guard
+  `CREATE_ONLY_GUARD` (`"Absent"`) for an intent with no expected version. A null
+  expected version alone never stands for "create only".
 """
 
 from __future__ import annotations
@@ -44,6 +48,11 @@ HANDOFF_CONTRACT = "domain-handoff/1"
 COMMITTED_EDITION_CONTRACT = "committed-edition-ref/1"
 HANDOFF_ROUTE_CONTRACT = "handoff-route/1"
 HANDOFF_ADAPTER_CONTRACT = "handoff-adapter/1"
+
+# The explicit create-only commit guard: the receiver committed only because the target
+# was absent. `CommittedEditionRef.from_intent` requires it for an intent whose
+# `expected_version` is None.
+CREATE_ONLY_GUARD: Literal["Absent"] = "Absent"
 
 # Coarse, ordered evidence classes carried across a handoff (weakest first).
 # `ungraded`: a locator or receipt (for example "this search returned that head").
@@ -346,9 +355,15 @@ class CommittedEditionRef:
         evidence_grade: str,
         causal_id: str,
         commit_receipt_digest: str,
+        commit_guard: int | Literal["Absent"],
         revision: int | None = None,
     ) -> CommittedEditionRef:
-        """Bind a validated intent to the edition its receiver committed for it."""
+        """Bind a validated intent to the edition its receiver committed for it.
+
+        `commit_guard` is the guard the receiver committed under and must agree with the
+        intent: the intent's integer `expected_version`, or `CREATE_ONLY_GUARD` when the
+        intent has no expected version. Any disagreement is refused as `intent-mismatch`.
+        """
         try:
             intent.validate()
         except DomainSdkError as exc:
@@ -367,7 +382,21 @@ class CommittedEditionRef:
             commit_receipt_digest=commit_receipt_digest,
             revision=revision,
         ).validate()
-        if intent.expected_version is not None:
+        if intent.expected_version is None:
+            _refuse_unless(
+                isinstance(commit_guard, str) and commit_guard == CREATE_ONLY_GUARD,
+                "edition",
+                "intent-mismatch",
+                "an intent without expected_version needs the explicit create-only guard "
+                f"{CREATE_ONLY_GUARD!r}",
+            )
+        else:
+            _refuse_unless(
+                type(commit_guard) is int and commit_guard == intent.expected_version,
+                "edition",
+                "intent-mismatch",
+                "commit_guard must equal the intent's guarded expected_version",
+            )
             _refuse_unless(
                 pin.version > intent.expected_version,
                 "edition",
@@ -1060,6 +1089,7 @@ def reconcile_redelivery(
 
 __all__ = [
     "COMMITTED_EDITION_CONTRACT",
+    "CREATE_ONLY_GUARD",
     "EDITION_MODES",
     "HANDOFF_ADAPTER_CONTRACT",
     "HANDOFF_CONTRACT",

@@ -55,12 +55,13 @@ _SCOPE_BOUNDARY_KEYS: frozenset[str] = frozenset(
 )
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
+# Family-class tokens only: the SDK names no concrete model IDs. Any model ID
+# containing one of these tokens is refused by the substring guard in
+# ``CalibratedScoutSpec.validate``, so vendor-prefixed variants stay refused.
 PROHIBITED_SOLO_MODELS: frozenset[str] = frozenset(
     {
         "flash_lite",
         "flash-lite",
-        "gemini-2.0-flash-lite",
-        "gemini-2.5-flash-lite",
     }
 )
 

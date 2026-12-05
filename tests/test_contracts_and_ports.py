@@ -1011,3 +1011,115 @@ def test_self_check_covers_contracts_and_ports() -> None:
     assert doc["checks"]["contracts_and_ports"] is True
     assert set(contracts.CONTRACT_EDITIONS.values()) >= {"domain-binding/1", "managed-ai-plan-ir/1"}
     assert copy.deepcopy(_binding()) == _binding()
+
+
+# ---------------------------------------------------------------------------
+# model-ID purity and the contract edition registry
+
+CONCRETE_MODEL_ID_RE = re.compile(r"gemini-|gpt-[0-9]|claude-|sonnet|opus|haiku|llama|mistral")
+
+
+def test_sdk_source_names_no_concrete_model_id() -> None:
+    scanned = 0
+    for path in sorted(SRC_DIR.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+            continue
+        text = path.read_text(encoding="utf-8")
+        scanned += 1
+        hit = CONCRETE_MODEL_ID_RE.search(text)
+        assert hit is None, f"{path.relative_to(SRC_DIR).as_posix()} names {hit.group(0)!r}"
+    assert scanned > 0
+
+
+def test_prohibited_solo_models_are_family_tokens_and_refusals_are_unchanged() -> None:
+    from managed_ai_domain_sdk.types import (
+        CALIBRATED_SCOUT_TIER,
+        PROHIBITED_SOLO_MODELS,
+        CalibratedScoutSpec,
+    )
+
+    assert frozenset({"flash_lite", "flash-lite"}) == PROHIBITED_SOLO_MODELS
+    receipt = "a" * 64
+    vendor_variants = ["gemini-2.0-flash-lite", "gemini-2.5-flash-lite"]
+    for model in ["flash_lite", "flash-lite", "FLASH-LITE", " flash_lite ", "", "   "]:
+        with pytest.raises(DomainSdkError, match="prohibited"):
+            CalibratedScoutSpec(model, "high", receipt, CALIBRATED_SCOUT_TIER).validate()
+    for model in vendor_variants:
+        with pytest.raises(DomainSdkError, match="prohibited"):
+            CalibratedScoutSpec(model, "high", receipt, CALIBRATED_SCOUT_TIER).validate()
+    CalibratedScoutSpec("scout-model-x", "high", receipt, CALIBRATED_SCOUT_TIER).validate()
+
+
+_PRIOR_EDITIONS = {
+    "committed-edition-ref": "committed-edition-ref/1",
+    "control-input": "control-input/1",
+    "domain-binding": "domain-binding/1",
+    "domain-handoff": "domain-handoff/1",
+    "evidence-verdict": "evidence-verdict/1",
+    "handoff-adapter": "handoff-adapter/1",
+    "handoff-route": "handoff-route/1",
+    "observation-envelope": "observation-envelope/1",
+    "plan-ir": "managed-ai-plan-ir/1",
+    "plan-proposal": "plan-proposal/1",
+    "publication-intent": "publication-intent/1",
+    "transition-decision": "transition-decision/1",
+    "transition-proposal": "transition-proposal/1",
+}
+
+
+def test_contract_editions_register_motif_router_and_operand_editions() -> None:
+    from managed_ai_domain_sdk.contracts import motif_accrual, operands, self_improvement
+
+    editions = contracts.CONTRACT_EDITIONS
+    added = {
+        "motif-accrual": "motif-accrual/1",
+        "operand-projection": "operand-projection/1",
+        "self-improvement-route-decision": "self-improvement-route-decision/1",
+        "self-improvement-router": "self-improvement-router/1",
+    }
+    assert editions == {**_PRIOR_EDITIONS, **added}
+    assert list(editions) == sorted(editions)
+    assert editions["motif-accrual"] is motif_accrual.MOTIF_ACCRUAL_CONTRACT
+    assert editions["operand-projection"] is operands.OPERAND_PROJECTION_CONTRACT
+    assert editions["self-improvement-router"] is self_improvement.SELF_IMPROVEMENT_ROUTER_CONTRACT
+    assert editions["self-improvement-route-decision"] is self_improvement.ROUTE_DECISION_CONTRACT
+
+
+def test_contracts_export_motif_router_operand_names_but_not_generic_ones() -> None:
+    from managed_ai_domain_sdk.contracts import handoff, motif_accrual, operands, self_improvement
+
+    sources = {
+        "MOTIF_ACCRUAL_CONTRACT": motif_accrual,
+        "HigherOrderMotifCertificate": motif_accrual,
+        "DistinguishingObservationSpec": motif_accrual,
+        "LongitudinalAccrualRecord": motif_accrual,
+        "MotifQualificationGate": motif_accrual,
+        "SELF_IMPROVEMENT_ROUTER_CONTRACT": self_improvement,
+        "ROUTE_DECISION_CONTRACT": self_improvement,
+        "ROUTE_ACTIONS": self_improvement,
+        "RouterInput": self_improvement,
+        "RouteDecision": self_improvement,
+        "OPERAND_PROJECTION_CONTRACT": operands,
+        "OperandManifest": operands,
+        "OperandProjection": operands,
+        "CREATE_ONLY_GUARD": handoff,
+    }
+    for name, module in sources.items():
+        assert name in contracts.__all__, name
+        assert getattr(contracts, name) is getattr(module, name), name
+    assert len(contracts.__all__) == len(set(contracts.__all__))
+    for name in contracts.__all__:
+        assert getattr(contracts, name) is not None, name
+    for bare in (
+        "PASS",
+        "FAIL",
+        "UNKNOWN",
+        "CERTIFIED",
+        "CONTRADICTED",
+        "route",
+        "Signal",
+        "World",
+        "LOCAL_FIX",
+    ):
+        assert bare not in contracts.__all__, bare
+        assert not hasattr(contracts, bare), bare

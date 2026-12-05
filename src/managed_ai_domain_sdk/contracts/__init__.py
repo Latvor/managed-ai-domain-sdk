@@ -28,6 +28,7 @@ from .envelopes import (
 )
 from .handoff import (
     COMMITTED_EDITION_CONTRACT,
+    CREATE_ONLY_GUARD,
     EDITION_MODES,
     HANDOFF_ADAPTER_CONTRACT,
     HANDOFF_CONTRACT,
@@ -66,6 +67,14 @@ from .loop_control import (
     proposal_from_dict,
     proposal_to_dict,
 )
+from .motif_accrual import (
+    MOTIF_ACCRUAL_CONTRACT,
+    DistinguishingObservationSpec,
+    HigherOrderMotifCertificate,
+    LongitudinalAccrualRecord,
+    MotifQualificationGate,
+)
+from .operands import OPERAND_PROJECTION_CONTRACT, OperandManifest, OperandProjection
 from .plan import (
     PLAN_IR_EDITION,
     PLAN_PROPOSAL_CONTRACT,
@@ -81,6 +90,13 @@ from .plan import (
     parse_compiler_ref,
 )
 from .registration import WELL_KNOWN_CAPABILITIES, ProviderDescriptor
+from .self_improvement import (
+    ROUTE_ACTIONS,
+    ROUTE_DECISION_CONTRACT,
+    SELF_IMPROVEMENT_ROUTER_CONTRACT,
+    RouteDecision,
+    RouterInput,
+)
 
 CONTRACT_EDITIONS: dict[str, str] = {
     "committed-edition-ref": COMMITTED_EDITION_CONTRACT,
@@ -90,10 +106,14 @@ CONTRACT_EDITIONS: dict[str, str] = {
     "evidence-verdict": EVIDENCE_VERDICT_CONTRACT,
     "handoff-adapter": HANDOFF_ADAPTER_CONTRACT,
     "handoff-route": HANDOFF_ROUTE_CONTRACT,
+    "motif-accrual": MOTIF_ACCRUAL_CONTRACT,
     "observation-envelope": OBSERVATION_ENVELOPE_CONTRACT,
+    "operand-projection": OPERAND_PROJECTION_CONTRACT,
     "plan-ir": PLAN_IR_EDITION,
     "plan-proposal": PLAN_PROPOSAL_CONTRACT,
     "publication-intent": PUBLICATION_INTENT_CONTRACT,
+    "self-improvement-route-decision": ROUTE_DECISION_CONTRACT,
+    "self-improvement-router": SELF_IMPROVEMENT_ROUTER_CONTRACT,
     "transition-decision": TRANSITION_DECISION_CONTRACT,
     "transition-proposal": TRANSITION_PROPOSAL_CONTRACT,
 }
@@ -102,6 +122,7 @@ __all__ = [
     "BINDING_FORMAT",
     "COMMITTED_EDITION_CONTRACT",
     "CONTRACT_EDITIONS",
+    "CREATE_ONLY_GUARD",
     "DEFAULT_BINDING_PATH",
     "EDITION_MODES",
     "HANDOFF_ADAPTER_CONTRACT",
@@ -109,18 +130,24 @@ __all__ = [
     "HANDOFF_EVIDENCE_GRADES",
     "HANDOFF_REFUSAL_CODES",
     "HANDOFF_ROUTE_CONTRACT",
+    "MOTIF_ACCRUAL_CONTRACT",
+    "OPERAND_PROJECTION_CONTRACT",
     "PLAN_IR_EDITION",
     "PLAN_PROPOSAL_CONTRACT",
     "PORT_CONTRACTS",
     "PORT_EFFECTS",
     "PORT_NAMES",
     "REFUSAL_CODES",
+    "ROUTE_ACTIONS",
+    "ROUTE_DECISION_CONTRACT",
+    "SELF_IMPROVEMENT_ROUTER_CONTRACT",
     "UNSUPPORTED",
     "WELL_KNOWN_CAPABILITIES",
     "CommittedEditionRef",
     "CompiledEnvelope",
     "ControlInput",
     "CrossDomainHandoffEnvelope",
+    "DistinguishingObservationSpec",
     "EscapeRequest",
     "EvidenceVerdict",
     "HandoffAdapterPort",
@@ -130,8 +157,13 @@ __all__ = [
     "HandoffRoute",
     "HandoffRouteInput",
     "Held",
+    "HigherOrderMotifCertificate",
+    "LongitudinalAccrualRecord",
+    "MotifQualificationGate",
     "ObservationEnvelope",
     "ObservationPin",
+    "OperandManifest",
+    "OperandProjection",
     "PlanIR",
     "PlanLimits",
     "PlanProposal",
@@ -141,6 +173,8 @@ __all__ = [
     "ProviderDescriptor",
     "PublicationIntent",
     "Retryable",
+    "RouteDecision",
+    "RouterInput",
     "Terminal",
     "TransitionDecision",
     "TransitionProposal",

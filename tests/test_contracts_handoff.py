@@ -21,6 +21,8 @@ import pytest
 
 import managed_ai_domain_sdk.contracts as contracts
 from managed_ai_domain_sdk.contracts import (
+    COMMITTED_EDITION_CONTRACT,
+    CREATE_ONLY_GUARD,
     HANDOFF_CONTRACT,
     HANDOFF_EVIDENCE_GRADES,
     HANDOFF_REFUSAL_CODES,
@@ -111,6 +113,7 @@ def _edition(
         evidence_grade=grade,
         causal_id=causal or _h(f"root:{domain}"),
         commit_receipt_digest=_h(f"receipt:{target}:{version}"),
+        commit_guard=CREATE_ONLY_GUARD,
     )
 
 
@@ -217,6 +220,7 @@ def test_committed_version_must_follow_guarded_expected_version() -> None:
         "evidence_grade": "graded",
         "causal_id": _h("root"),
         "commit_receipt_digest": _h("receipt"),
+        "commit_guard": 7,
     }
     ok = CommittedEditionRef.from_intent(
         intent, pin=ObservationPin("records", "alpha/spec", 8, _h("s8")), **kwargs
@@ -241,8 +245,96 @@ def test_invalid_intent_cannot_become_a_committed_edition() -> None:
             evidence_grade="graded",
             causal_id=_h("root"),
             commit_receipt_digest=_h("receipt"),
+            commit_guard=CREATE_ONLY_GUARD,
         )
     assert _code(excinfo) == "intent-mismatch"
+
+
+def _bind(intent: PublicationIntent, guard: Any, version: int = 8) -> CommittedEditionRef:
+    return CommittedEditionRef.from_intent(
+        intent,
+        authority=AUTHORITY,
+        pin=ObservationPin("records", "alpha/spec", version, _h(f"s{version}")),
+        mode="immutable",
+        schema="alpha-spec/1",
+        evidence_grade="graded",
+        causal_id=_h("root"),
+        commit_receipt_digest=_h("receipt"),
+        commit_guard=guard,
+    )
+
+
+def test_create_only_guard_is_the_explicit_absent_marker() -> None:
+    assert CREATE_ONLY_GUARD == "Absent"
+    assert contracts.CREATE_ONLY_GUARD is CREATE_ONLY_GUARD
+    assert "CREATE_ONLY_GUARD" in contracts.__all__
+
+
+def test_commit_guard_is_a_required_keyword() -> None:
+    with pytest.raises(TypeError, match="commit_guard"):
+        CommittedEditionRef.from_intent(  # type: ignore[call-arg]
+            _intent(),
+            authority=AUTHORITY,
+            pin=ObservationPin("records", "alpha/spec", 1, _h("s1")),
+            mode="immutable",
+            schema="alpha-spec/1",
+            evidence_grade="graded",
+            causal_id=_h("root"),
+            commit_receipt_digest=_h("receipt"),
+        )
+
+
+def test_null_expected_version_binds_only_with_explicit_absent_guard() -> None:
+    intent = _intent(expected_version=None)
+    assert _bind(intent, CREATE_ONLY_GUARD).pin.version == 8
+    for guard in (None, 0, 8, "absent", "", False):
+        with pytest.raises(HandoffRefused) as excinfo:
+            _bind(intent, guard)
+        assert _code(excinfo) == "intent-mismatch"
+        assert excinfo.value.subject == "edition"
+
+
+def test_integer_expected_version_refuses_absent_or_mismatched_guard() -> None:
+    intent = _intent(expected_version=7)
+    assert _bind(intent, 7).pin.version == 8
+    for guard in (CREATE_ONLY_GUARD, 6, 8, None, "7", 7.0, True):
+        with pytest.raises(HandoffRefused) as excinfo:
+            _bind(intent, guard)
+        assert _code(excinfo) == "intent-mismatch"
+    # A matching guard still needs the committed version to follow it.
+    with pytest.raises(HandoffRefused) as excinfo:
+        _bind(intent, 7, version=7)
+    assert _code(excinfo) == "intent-mismatch"
+    zero = _intent(expected_version=0)
+    assert _bind(zero, 0, version=1).pin.version == 1
+    with pytest.raises(HandoffRefused):
+        _bind(zero, False, version=1)
+
+
+def test_commit_guard_adds_no_wire_field_and_keeps_digests() -> None:
+    intent = _intent(expected_version=None)
+    bound = _bind(intent, CREATE_ONLY_GUARD)
+    direct = CommittedEditionRef(
+        authority=AUTHORITY,
+        pin=ObservationPin("records", "alpha/spec", 8, _h("s8")),
+        mode="immutable",
+        producer_domain_id=intent.domain_id,
+        target=intent.target,
+        intent_digest=intent.digest(),
+        payload_digest=intent.payload_digest,
+        schema="alpha-spec/1",
+        evidence_grade="graded",
+        causal_id=_h("root"),
+        commit_receipt_digest=_h("receipt"),
+    ).validate()
+    assert bound.to_dict() == direct.to_dict()
+    assert bound.digest() == direct.digest()
+    assert "commit_guard" not in bound.to_dict()
+    assert bound.contract == COMMITTED_EDITION_CONTRACT == "committed-edition-ref/1"
+    assert CommittedEditionRef.from_dict(bound.to_dict()) == bound
+    assert "commit_guard" not in intent.to_dict()
+    assert intent.contract == "publication-intent/1"
+    assert len(HANDOFF_REFUSAL_CODES) == 15
 
 
 # ---------------------------------------------------------------------------
