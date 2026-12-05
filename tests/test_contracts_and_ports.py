@@ -269,6 +269,7 @@ def hook(event, args):
             events.append(f"open-write:{args[0]}")
 sys.addaudithook(hook)
 import managed_ai_domain_sdk.contracts as c
+import managed_ai_domain_sdk.contracts.inquiry as ci
 import managed_ai_domain_sdk.ports as p
 from managed_ai_domain_sdk.cli import run_self_check
 code, doc = run_self_check()
@@ -309,7 +310,7 @@ def test_contracts_and_ports_sources_are_pure_and_neutral() -> None:
     }
     allowed_in_ports = {"pathlib", "ast"}
     for directory in PURE_DIRS:
-        for path in sorted(directory.glob("*.py")):
+        for path in sorted(directory.rglob("*.py")):
             text = path.read_text(encoding="utf-8")
             rel = path.relative_to(SRC_DIR).as_posix()
             for level, module in _module_imports(path):

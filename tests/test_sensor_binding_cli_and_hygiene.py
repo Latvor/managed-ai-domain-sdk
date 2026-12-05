@@ -350,7 +350,11 @@ def test_architectural_hygiene_stdlib_zero_cycles_no_window_and_tenant_agnostic(
                     assert top in allowed_stdlib, f"unexpected import {top} in {path.name}"
             elif isinstance(node, ast.ImportFrom):
                 if node.level > 0 and node.module:
-                    edges[path.stem].add(node.module.split(".")[0])
+                    # Subpackages (contracts/, ports/, adapters/) are covered by the
+                    # package-wide import graph check in test_contracts_and_ports.
+                    target = node.module.split(".")[0]
+                    if target in local_mods:
+                        edges[path.stem].add(target)
                 elif node.module:
                     top = node.module.split(".")[0]
                     assert top in allowed_stdlib, f"unexpected import {top} in {path.name}"
