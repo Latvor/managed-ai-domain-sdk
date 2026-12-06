@@ -102,6 +102,7 @@ from .manifest import (
 from .sensor_binding import (
     invoke_profiling_sensor_discovery,
     locate_profiling_cli,
+    observe_quantization_continuity,
     validate_sensor_binding,
 )
 from .types import (
@@ -212,6 +213,7 @@ __all__ = [
     "invoke_profiling_sensor_discovery",
     "locate_domain_manifest",
     "locate_profiling_cli",
+    "observe_quantization_continuity",
     "optimize_structure",
     "plan_incremental_coverage",
     "register_ambiguity_extractor",

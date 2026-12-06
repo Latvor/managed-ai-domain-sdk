@@ -1,13 +1,16 @@
-"""Domain-neutral sensor-binding structural validation and profiling adapter entry points.
+"""Domain-neutral sensor-binding structural validation, parameterized quantization telemetry,
+and profiling adapter entry points.
 
 Validation here is pure structural framing: it checks JSON envelope shapes, chunking bounds,
-caller-supplied batch policies, and unique channel identifiers without encoding scout tiers,
-model-family bans, Nyquist channel laws, or vertical transducer enums.
+caller-supplied batch policies, optional runtime calibration-receipt profiles, and unique
+channel identifiers without encoding hardcoded scout tiers, model-family bans, fixed
+quantization refusals, or vertical transducer enums.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+import math
 from pathlib import Path
 from typing import Any
 
@@ -141,6 +144,94 @@ def validate_sensor_binding(
     if scout_doc is not None:
         summary["scout"] = scout_doc
     return seal_document(summary)
+
+
+def observe_quantization_continuity(
+    sigma_hat: float,
+    *,
+    q_levels: int | None = None,
+    max_abs_correlation: float | None = None,
+    kappa_w: float | None = None,
+    nyquist_product_budget: float = 0.5,
+    collinearity_threshold: float = 0.85,
+) -> dict[str, Any]:
+    """Emit a parameterized, non-gating quantization-continuity observation.
+
+    Computes the effective quantization product `q * sigma_hat` and continuous
+    resolution bound `q_star = floor(nyquist_product_budget / sigma_hat)` for
+    empirical replicate jitter `sigma_hat`, without imposing hardcoded tier
+    ceilings or blocking verdicts.
+    """
+    require(
+        isinstance(sigma_hat, (int, float))
+        and not isinstance(sigma_hat, bool)
+        and math.isfinite(float(sigma_hat))
+        and float(sigma_hat) >= 0.0,
+        "sigma_hat must be a finite non-negative number",
+    )
+    require(
+        isinstance(nyquist_product_budget, (int, float))
+        and not isinstance(nyquist_product_budget, bool)
+        and math.isfinite(float(nyquist_product_budget))
+        and float(nyquist_product_budget) > 0.0,
+        "nyquist_product_budget must be a positive finite number",
+    )
+    require(
+        isinstance(collinearity_threshold, (int, float))
+        and not isinstance(collinearity_threshold, bool)
+        and 0.0 < float(collinearity_threshold) <= 1.0,
+        "collinearity_threshold must be in (0, 1]",
+    )
+    sigma = float(sigma_hat)
+    budget = float(nyquist_product_budget)
+    col_limit = float(collinearity_threshold)
+    q_star = None if sigma == 0.0 else math.floor(budget / sigma)
+
+    effective_product: float | None = None
+    within_budget: bool | None = None
+    if q_levels is not None:
+        require(
+            type(q_levels) is int and q_levels >= 1,
+            "q_levels must be a positive integer",
+        )
+        effective_product = round(q_levels * sigma, 6)
+        within_budget = (q_levels * sigma) <= budget + 1e-12
+
+    collinear: bool | None = None
+    if max_abs_correlation is not None:
+        require(
+            isinstance(max_abs_correlation, (int, float))
+            and not isinstance(max_abs_correlation, bool)
+            and 0.0 <= float(max_abs_correlation) <= 1.0,
+            "max_abs_correlation must be in [0, 1]",
+        )
+        collinear = float(max_abs_correlation) > col_limit
+
+    if kappa_w is not None:
+        require(
+            isinstance(kappa_w, (int, float))
+            and not isinstance(kappa_w, bool)
+            and -1.0 <= float(kappa_w) <= 1.0,
+            "kappa_w must be in [-1, 1]",
+        )
+
+    return seal_document(
+        {
+            "mode": "observation",
+            "schema": "domain-sdk-quantization-observation/1",
+            "sigma_hat": round(sigma, 6),
+            "nyquist_product_budget": round(budget, 6),
+            "recommended_q_star": q_star,
+            "q_levels": q_levels,
+            "q_sigma_product": effective_product,
+            "within_budget": within_budget,
+            "max_abs_correlation": None if max_abs_correlation is None else round(float(max_abs_correlation), 6),
+            "collinearity_threshold": round(col_limit, 6),
+            "collinear_observed": collinear,
+            "kappa_w": None if kappa_w is None else round(float(kappa_w), 6),
+            "deterministic_candidate": sigma == 0.0 and (kappa_w is None or float(kappa_w) == 1.0),
+        }
+    )
 
 
 def locate_profiling_cli(anchor_dir: Path | None = None) -> Path | None:

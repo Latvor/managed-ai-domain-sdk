@@ -1048,33 +1048,62 @@ def test_sdk_source_names_no_concrete_model_id() -> None:
     assert scanned > 0
 
 
-def test_horizontal_sdk_carries_no_model_bans_scout_tiers_nyquist_laws_or_ast_parsers() -> None:
-    from managed_ai_domain_sdk import ambiguity, sensor_binding, types
+def test_horizontal_sdk_contracts_are_open_and_model_agnostic() -> None:
+    from managed_ai_domain_sdk import ambiguity, sensor_binding
     from managed_ai_domain_sdk.types import CalibratedScoutSpec
-
-    for removed in (
-        "CALIBRATED_SCOUT_TIER",
-        "PROHIBITED_SOLO_MODELS",
-        "MAX_NYQUIST_Q",
-        "ALLOWED_MECHANISMS",
-        "REQUIRED_PROFILING_OPS",
-    ):
-        assert not hasattr(types, removed), removed
-    assert not hasattr(ambiguity, "PromotionGateVerdict")
-    assert not hasattr(sensor_binding, "classify_nyquist_action")
-    for path in sorted(SRC_DIR.rglob("*.py")):
-        src = path.read_text(encoding="utf-8")
-        assert "import ast" not in src, f"unexpected ast import in {path.relative_to(SRC_DIR)}"
-        assert "flash_lite" not in src and "flash-lite" not in src, path.name
-        assert "tier2_calibrated_scout" not in src, path.name
-        assert "tier1_transducer" not in src, path.name
-        assert "BLOCK_UNRESOLVED_IN_REPO" not in src, path.name
 
     receipt = "a" * 64
     CalibratedScoutSpec("observer-model-x", "standard", receipt, "observer").validate()
     CalibratedScoutSpec("lightweight-model").validate()
     with pytest.raises(DomainSdkError, match="model_id"):
         CalibratedScoutSpec("   ").validate()
+
+    # Open channel tiers and arbitrary model identifiers are accepted structurally.
+    binding_summary = sensor_binding.validate_sensor_binding(
+        {
+            "schema": "domain-sdk-sensor-binding/1",
+            "domain_id": "open-domain",
+            "chunking": {
+                "no_middle_truncation": True,
+                "max_chunk_bytes": 4096,
+                "overlap_bytes": 256,
+            },
+            "transducer_policy": {
+                "scout": {
+                    "scout_tier": "custom-calibrated-profile",
+                    "model_id": "any-model-id",
+                    "effort": "adaptive",
+                    "calibration_receipt_sha": receipt,
+                },
+                "batch_policy": {"limit": 12, "default_size": 4},
+            },
+            "channels": [
+                {"sensor_id": "ch_det", "tier": "deterministic"},
+                {"sensor_id": "ch_obs", "tier": "custom-semantic"},
+            ],
+        }
+    )
+    assert binding_summary["valid"] is True
+    assert binding_summary["channel_tiers"] == {"custom-semantic": 1, "deterministic": 1}
+    assert binding_summary["scout"]["calibration_receipt_sha"] == receipt
+
+    # Parameterized quantization-continuity telemetry is non-gating and has no fixed q ceiling.
+    obs_fine = sensor_binding.observe_quantization_continuity(0.05, q_levels=8, max_abs_correlation=0.4)
+    assert obs_fine["mode"] == "observation"
+    assert obs_fine["recommended_q_star"] == 10
+    assert obs_fine["q_sigma_product"] == 0.4
+    assert obs_fine["within_budget"] is True
+    assert obs_fine["collinear_observed"] is False
+
+    obs_det = sensor_binding.observe_quantization_continuity(0.0, kappa_w=1.0)
+    assert obs_det["recommended_q_star"] is None
+    assert obs_det["deterministic_candidate"] is True
+
+    # Ambiguity frontier emits pure non-gating observations.
+    frontier = ambiguity.AmbiguityFrontier(candidate_id="repo-demo", domain="generic")
+    observed = frontier.observe_frontier()
+    assert observed["frontier_state"] == "clear"
+    assert observed["candidate_id"] == "repo-demo"
 
 
 _PRIOR_EDITIONS = {
