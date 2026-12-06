@@ -308,7 +308,7 @@ def test_contracts_and_ports_sources_are_pure_and_neutral() -> None:
         "pathlib",
         "io",
     }
-    allowed_in_ports = {"pathlib", "ast"}
+    allowed_in_ports = {"pathlib"}
     for directory in PURE_DIRS:
         for path in sorted(directory.rglob("*.py")):
             text = path.read_text(encoding="utf-8")
@@ -431,17 +431,18 @@ def test_existing_public_names_still_resolve() -> None:
     from managed_ai_domain_sdk.adapters import profiling_sensor
     from managed_ai_domain_sdk.sensor_binding import CREATE_NO_WINDOW as legacy_flag
     from managed_ai_domain_sdk.sensor_binding import (
-        REQUIRED_PROFILING_OPS,
         invoke_profiling_sensor_discovery,
         locate_profiling_cli,
     )
-    from managed_ai_domain_sdk.types import ALLOWED_MECHANISMS, PROHIBITED_SOLO_MODELS
 
     assert legacy_flag == sdk.types.CREATE_NO_WINDOW == profiling_sensor.CREATE_NO_WINDOW
-    assert REQUIRED_PROFILING_OPS == sdk.REQUIRED_PROFILING_OPS
     assert callable(invoke_profiling_sensor_discovery) and callable(locate_profiling_cli)
-    assert ALLOWED_MECHANISMS and PROHIBITED_SOLO_MODELS
     assert sdk.locate_profiling_cli(REPO_ROOT) == profiling_sensor.locate_profiling_cli(REPO_ROOT)
+    assert not hasattr(sdk, "CALIBRATED_SCOUT_TIER")
+    assert not hasattr(sdk, "PromotionGateVerdict")
+    assert not hasattr(sdk.types, "PROHIBITED_SOLO_MODELS")
+    assert not hasattr(sdk.types, "MAX_NYQUIST_Q")
+    assert "ast" not in (SRC_DIR / "ports" / "conformance.py").read_text(encoding="utf-8")
 
 
 def test_sensor_delegation_runs_through_the_adapter(tmp_path: Path) -> None:
@@ -450,10 +451,16 @@ def test_sensor_delegation_runs_through_the_adapter(tmp_path: Path) -> None:
         'import json, sys\nprint(json.dumps({"all_passed": True, "argv": sys.argv[1:]}))\n',
         encoding="utf-8",
     )
-    result = sdk.invoke_profiling_sensor_discovery("self-check", ("--x",), profiling_cli=cli)
+    result = sdk.invoke_profiling_sensor_discovery(
+        "self-check", ("--x",), profiling_cli=cli, allowed_operations=("self-check",)
+    )
     assert result == {"all_passed": True, "argv": ["sensor-discovery", "self-check", "--x"]}
     with pytest.raises(DomainSdkError, match="unsupported sensor-discovery operation"):
-        sdk.invoke_profiling_sensor_discovery("rm", profiling_cli=cli)
+        sdk.invoke_profiling_sensor_discovery(
+            "rm", profiling_cli=cli, allowed_operations=("self-check",)
+        )
+    with pytest.raises(DomainSdkError, match="unsupported sensor-discovery operation"):
+        sdk.invoke_profiling_sensor_discovery("../bad", profiling_cli=cli)
 
 
 # ---------------------------------------------------------------------------
@@ -574,11 +581,21 @@ def test_validate_binding_checks_repository_surface(tmp_path: Path) -> None:
 
     broken = tmp_path / "broken"
     _write_vertical(broken, _binding(), pin=False)
-    (broken / "bindings" / "evidence.py").write_text("def other():\n    pass\n", encoding="utf-8")
     (broken / "bindings" / "publish.py").unlink()
-    errors = ports.validate_binding(broken)["errors"]
-    assert "ports.evidence.entry bindings/evidence.py does not define verify" in errors
+    errors = ports.validate_binding(
+        broken,
+        entry_resolver=lambda _target, path, sym: not (path == "bindings/evidence.py" and sym == "verify"),
+    )["errors"]
+    assert "ports.evidence.entry bindings/evidence.py does not expose verify" in errors
     assert "ports.publish.entry bindings/publish.py not found" in errors
+
+    provider = _Provider("alpha", "graph.read")
+    assert ports.validate_binding(good, provider=provider)["passed"] is True
+    wrong_provider = _Provider("beta", "graph.read")
+    assert any(
+        "does not match binding domain" in e
+        for e in ports.validate_binding(good, provider=wrong_provider)["errors"]
+    )
 
     absent = tmp_path / "absent"
     absent.mkdir()
@@ -1031,23 +1048,33 @@ def test_sdk_source_names_no_concrete_model_id() -> None:
     assert scanned > 0
 
 
-def test_prohibited_solo_models_are_family_tokens_and_refusals_are_unchanged() -> None:
-    from managed_ai_domain_sdk.types import (
-        CALIBRATED_SCOUT_TIER,
-        PROHIBITED_SOLO_MODELS,
-        CalibratedScoutSpec,
-    )
+def test_horizontal_sdk_carries_no_model_bans_scout_tiers_nyquist_laws_or_ast_parsers() -> None:
+    from managed_ai_domain_sdk import ambiguity, sensor_binding, types
+    from managed_ai_domain_sdk.types import CalibratedScoutSpec
 
-    assert frozenset({"flash_lite", "flash-lite"}) == PROHIBITED_SOLO_MODELS
+    for removed in (
+        "CALIBRATED_SCOUT_TIER",
+        "PROHIBITED_SOLO_MODELS",
+        "MAX_NYQUIST_Q",
+        "ALLOWED_MECHANISMS",
+        "REQUIRED_PROFILING_OPS",
+    ):
+        assert not hasattr(types, removed), removed
+    assert not hasattr(ambiguity, "PromotionGateVerdict")
+    assert not hasattr(sensor_binding, "classify_nyquist_action")
+    for path in sorted(SRC_DIR.rglob("*.py")):
+        src = path.read_text(encoding="utf-8")
+        assert "import ast" not in src, f"unexpected ast import in {path.relative_to(SRC_DIR)}"
+        assert "flash_lite" not in src and "flash-lite" not in src, path.name
+        assert "tier2_calibrated_scout" not in src, path.name
+        assert "tier1_transducer" not in src, path.name
+        assert "BLOCK_UNRESOLVED_IN_REPO" not in src, path.name
+
     receipt = "a" * 64
-    vendor_variants = ["gemini-2.0-flash-lite", "gemini-2.5-flash-lite"]
-    for model in ["flash_lite", "flash-lite", "FLASH-LITE", " flash_lite ", "", "   "]:
-        with pytest.raises(DomainSdkError, match="prohibited"):
-            CalibratedScoutSpec(model, "high", receipt, CALIBRATED_SCOUT_TIER).validate()
-    for model in vendor_variants:
-        with pytest.raises(DomainSdkError, match="prohibited"):
-            CalibratedScoutSpec(model, "high", receipt, CALIBRATED_SCOUT_TIER).validate()
-    CalibratedScoutSpec("scout-model-x", "high", receipt, CALIBRATED_SCOUT_TIER).validate()
+    CalibratedScoutSpec("observer-model-x", "standard", receipt, "observer").validate()
+    CalibratedScoutSpec("lightweight-model").validate()
+    with pytest.raises(DomainSdkError, match="model_id"):
+        CalibratedScoutSpec("   ").validate()
 
 
 _PRIOR_EDITIONS = {

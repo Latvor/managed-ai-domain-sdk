@@ -15,13 +15,7 @@ from typing import Any
 import pytest
 
 from managed_ai_domain_sdk import (
-    ACTION_CAP_Q3_OR_SPLIT,
-    ACTION_COMPILE_TIER0,
-    ACTION_PRUNE_NOISY_COLLINEAR,
-    ACTION_RETAIN_Q4,
-    CALIBRATED_SCOUT_TIER,
     DomainSdkError,
-    classify_nyquist_action,
     invoke_profiling_sensor_discovery,
     locate_profiling_cli,
     validate_sensor_binding,
@@ -40,7 +34,7 @@ def _valid_sensor_binding() -> dict[str, Any]:
         "profiling_engine": {
             "command": "sensor-discovery",
             "registry_format": "sensor-registry/1",
-            "operations": ["plan-delta", "nyquist-gate", "harvest-collisions", "register-sensor"],
+            "operations": ["plan-delta", "harvest-collisions", "register-sensor"],
         },
         "chunking": {
             "no_middle_truncation": True,
@@ -49,27 +43,23 @@ def _valid_sensor_binding() -> dict[str, Any]:
         },
         "transducer_policy": {
             "scout": {
-                "scout_tier": CALIBRATED_SCOUT_TIER,
-                "model_id": "terra",
-                "effort": "medium",
+                "scout_tier": "observer",
+                "model_id": "observer-a",
+                "effort": "standard",
                 "calibration_receipt_sha": "c" * 64,
             },
-            "mechanism": "A_direct_triad_with_repo_invariants",
-            "max_dimensions_per_prompt": 6,
             "batch_policy": {"limit": 10, "default_size": 10},
         },
         "channels": [
-            {"sensor_id": "ch_brand", "tier": "tier0_deterministic"},
+            {"sensor_id": "ch_brand", "tier": "deterministic"},
             {
                 "sensor_id": "ch_claim",
-                "tier": "tier1_transducer",
-                "q_levels": 4,
+                "tier": "observational",
                 "covered_dimensions": ["S065", "S071"],
             },
             {
                 "sensor_id": "c_fidelity",
-                "tier": "tier1_transducer",
-                "q_levels": 4,
+                "tier": "observational",
                 "open_residual": True,
             },
         ],
@@ -89,57 +79,30 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-@pytest.mark.parametrize(
-    "sigma,kappa,max_r,expected",
-    [
-        (0.0, 1.0, 0.10, ACTION_COMPILE_TIER0),
-        (0.08, 0.94, 0.30, ACTION_RETAIN_Q4),
-        (0.18, 0.60, 0.40, ACTION_CAP_Q3_OR_SPLIT),
-        (0.29, 0.00, 0.10, ACTION_PRUNE_NOISY_COLLINEAR),
-        (0.05, 0.95, 0.89, ACTION_PRUNE_NOISY_COLLINEAR),
-    ],
-)
-def test_classify_nyquist_action_branches(
-    sigma: float, kappa: float, max_r: float, expected: str
-) -> None:
-    assert classify_nyquist_action(sigma_norm=sigma, kappa_w=kappa, max_abs_r=max_r) == expected
-
-
-def test_sensor_binding_accepts_calibrated_scout_and_rejects_violations() -> None:
+def test_sensor_binding_validates_neutral_framing_without_model_or_tier_bans() -> None:
     ok = validate_sensor_binding(_valid_sensor_binding())
     assert ok["valid"] is True
-    assert ok["scout"]["model_id"] == "terra"
-    assert ok["scout_tier"] == CALIBRATED_SCOUT_TIER
+    assert ok["scout"]["model_id"] == "observer-a"
+    assert ok["channel_tiers"] == {"deterministic": 1, "observational": 2}
 
-    # Reject solo flash_lite
-    bad_fl = copy.deepcopy(_valid_sensor_binding())
-    bad_fl["transducer_policy"]["scout"]["model_id"] = "flash_lite"
-    with pytest.raises(DomainSdkError, match="prohibited"):
-        validate_sensor_binding(bad_fl)
+    # Horizontal SDK imposes no model-family blacklist or closed tier enum
+    any_model = copy.deepcopy(_valid_sensor_binding())
+    any_model["transducer_policy"]["scout"]["model_id"] = "lightweight-observer"
+    any_model["channels"][1]["tier"] = "custom_observer_tier"
+    res = validate_sensor_binding(any_model)
+    assert res["valid"] is True
+    assert res["channel_tiers"]["custom_observer_tier"] == 1
 
-    # Reject monolithic >10 dimensions
-    bad_mono = copy.deepcopy(_valid_sensor_binding())
-    bad_mono["transducer_policy"]["max_dimensions_per_prompt"] = 25
-    with pytest.raises(DomainSdkError, match="monolithic"):
-        validate_sensor_binding(bad_mono)
-
-    # Reject over-Nyquist q > 4
-    bad_q = copy.deepcopy(_valid_sensor_binding())
-    bad_q["channels"][1]["q_levels"] = 6
-    with pytest.raises(DomainSdkError, match="Nyquist"):
-        validate_sensor_binding(bad_q)
-
-    # Reject middle truncation
+    # Structural framing invariants still hold: reject middle truncation and duplicate channel IDs
     bad_trunc = copy.deepcopy(_valid_sensor_binding())
     bad_trunc["chunking"]["no_middle_truncation"] = False
     with pytest.raises(DomainSdkError, match="No-Middle-Truncation"):
         validate_sensor_binding(bad_trunc)
 
-    # Reject missing open_residual
-    bad_res = copy.deepcopy(_valid_sensor_binding())
-    bad_res["channels"][2]["open_residual"] = False
-    with pytest.raises(DomainSdkError, match="open_residual"):
-        validate_sensor_binding(bad_res)
+    dup_chan = copy.deepcopy(_valid_sensor_binding())
+    dup_chan["channels"][1]["sensor_id"] = "ch_brand"
+    with pytest.raises(DomainSdkError, match="duplicate channel"):
+        validate_sensor_binding(dup_chan)
 
 
 @pytest.mark.parametrize(
@@ -277,7 +240,7 @@ def test_coverage_cli_forwards_incomplete_inputs(
         encoding="utf-8",
     )
     result = _run_cli("coverage-meters", str(path))
-    assert result.returncode == int("probe_evidence" in extra), result.stderr
+    assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert report["meters"]["ingestion_done"] is False
     assert report["incomplete_reason"] == reason
@@ -285,6 +248,8 @@ def test_coverage_cli_forwards_incomplete_inputs(
         assert report["meters"]["attestations_fresh_pct"] == 0.0
     else:
         assert report["probe_evidence"]["coverage_pct"] == 0.0
+    gated = _run_cli("coverage-meters", str(path), "--fail-on-incomplete")
+    assert gated.returncode == 1, gated.stderr
 
 
 def test_architectural_hygiene_stdlib_zero_cycles_no_window_and_tenant_agnostic() -> None:

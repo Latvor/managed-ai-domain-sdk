@@ -25,13 +25,10 @@ CATALOGUE_FORMAT = "managed-ai-source-catalogue/1"
 CLUSTER_ORIENTATION_CUE_SCHEMA = "cluster-orientation-cue/1"
 ORIENTATION_RECEIPT_SCHEMA = "orientation-receipt/1"
 SENSOR_REGISTRY_FORMAT = "sensor-registry/1"
-CALIBRATED_SCOUT_TIER = "tier2_calibrated_scout"
 
 DEFAULT_MAX_CHUNK_BYTES = 12288
 DEFAULT_OVERLAP_BYTES = 1024
 MAX_LENS_DIMENSIONS = 10
-MAX_NYQUIST_Q = 4
-ALLOWED_SCOUT_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high"})
 OWNERSHIP_ROLES: frozenset[str] = frozenset(
     {
         "horizontal_platform",
@@ -54,31 +51,6 @@ _SCOPE_BOUNDARY_KEYS: frozenset[str] = frozenset(
     }
 )
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}\Z")
-
-# Family-class tokens only: the SDK names no concrete model IDs. Any model ID
-# containing one of these tokens is refused by the substring guard in
-# ``CalibratedScoutSpec.validate``, so vendor-prefixed variants stay refused.
-PROHIBITED_SOLO_MODELS: frozenset[str] = frozenset(
-    {
-        "flash_lite",
-        "flash-lite",
-    }
-)
-
-ALLOWED_MECHANISMS: frozenset[str] = frozenset(
-    {
-        "A_direct_triad",
-        "A_direct_triad_with_repo_invariants",
-        "mechanism_a",
-    }
-)
-
-REQUIRED_PROFILING_OPS: tuple[str, ...] = (
-    "plan-delta",
-    "nyquist-gate",
-    "harvest-collisions",
-    "register-sensor",
-)
 
 # Windows process-creation flag kept as a plain value for existing importers.
 # This module never starts processes; process launch lives in
@@ -226,43 +198,43 @@ def seal_document(doc: Mapping[str, Any]) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class CalibratedScoutSpec:
-    """Runtime-launchable calibrated Tier-2 scout bound to a P2 calibration receipt."""
+    """Domain-neutral structural descriptor for an observer/runner configuration.
+
+    Carries caller-supplied runner metadata and an optional SHA-256 receipt pin without
+    encoding model-family bans, effort enums, or hardcoded scout tiers in the horizontal SDK.
+    """
 
     model_id: str
-    effort: str
-    calibration_receipt_sha: str
-    scout_tier: str = CALIBRATED_SCOUT_TIER
+    effort: str = ""
+    calibration_receipt_sha: str = ""
+    scout_tier: str = ""
 
     def validate(self) -> None:
         require(
-            self.scout_tier == CALIBRATED_SCOUT_TIER,
-            f"scout_tier must be {CALIBRATED_SCOUT_TIER!r}, got {self.scout_tier!r}",
+            isinstance(self.model_id, str) and bool(self.model_id.strip()),
+            "model_id must be a non-empty string",
         )
-        norm_model = self.model_id.strip().lower()
+        require(isinstance(self.effort, str), "effort must be a string")
+        require(isinstance(self.scout_tier, str), "scout_tier must be a string")
         require(
-            bool(norm_model)
-            and norm_model not in PROHIBITED_SOLO_MODELS
-            and "flash_lite" not in norm_model
-            and "flash-lite" not in norm_model,
-            f"model_id {self.model_id!r} is prohibited for solo attestation; "
-            f"supply a runtime-launchable {CALIBRATED_SCOUT_TIER} model",
+            isinstance(self.calibration_receipt_sha, str),
+            "calibration_receipt_sha must be a string",
         )
-        require(
-            self.effort.strip().lower() in ALLOWED_SCOUT_EFFORTS,
-            f"effort {self.effort!r} must be one of {sorted(ALLOWED_SCOUT_EFFORTS)}",
-        )
-        require(
-            bool(_SHA256_HEX_RE.match(self.calibration_receipt_sha)),
-            "calibration_receipt_sha must be a 64-character lowercase hex digest of a P2 receipt",
-        )
+        if self.calibration_receipt_sha:
+            require(
+                bool(_SHA256_HEX_RE.match(self.calibration_receipt_sha)),
+                "calibration_receipt_sha must be a 64-character lowercase hex digest when provided",
+            )
 
     def to_dict(self) -> dict[str, str]:
-        return {
-            "calibration_receipt_sha": self.calibration_receipt_sha,
-            "effort": self.effort.strip().lower(),
-            "model_id": self.model_id.strip(),
-            "scout_tier": self.scout_tier,
-        }
+        out: dict[str, str] = {"model_id": self.model_id.strip()}
+        if self.effort.strip():
+            out["effort"] = self.effort.strip().lower()
+        if self.calibration_receipt_sha:
+            out["calibration_receipt_sha"] = self.calibration_receipt_sha
+        if self.scout_tier.strip():
+            out["scout_tier"] = self.scout_tier.strip()
+        return out
 
 
 @dataclass(frozen=True)

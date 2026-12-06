@@ -1,14 +1,14 @@
-"""Cross-domain `open-unknown/1` ambiguity frontier, pre-promotion gate, and extractor registry.
+"""Cross-domain `open-unknown/1` ambiguity frontier observation and open extractor registry.
 
-Domain-neutral contract for tracking open unknowns before promoting any candidate finding,
-claim, or decision across arbitrary domains:
+Domain-neutral contract for tracking open unknowns on a candidate finding, claim, or
+decision across arbitrary domains without casting promotion vetoes in the horizontal SDK:
 
-- Hard promotion blocker: `resolvable_in_repo` unknowns MUST be resolved (`resolved_confirmed`,
-  `resolved_refuted`, or `resolved_reframed`) with verbatim evidence before promotion.
-- Probe/test unknowns: `resolvable_by_probe_or_test` require a repro/test or explicit downgrade
-  to `E2`/`E3`.
-- Irreducible static boundaries: `irreducible_static_boundary` may remain open ONLY as an
-  explicit `BOUNDED_UNCERTAINTY` attachment, automatically capping epistemic tier below `E1`.
+- Local unknowns (`resolvable_in_repo`): tracked until resolved with receiver-qualified
+  evidence so consumers can observe unresolved local obligations.
+- Probe/test unknowns (`resolvable_by_probe_or_test`): surfaced as bounded uncertainty
+  attachments when unresolved.
+- Irreducible static boundaries (`irreducible_static_boundary`): surfaced as explicit
+  `BOUNDED_UNCERTAINTY` attachments capping supported epistemic tier below `E1`.
 - Open plugin registry: domain packages register their own vertical ambiguity extractors via
   `AmbiguityExtractor` / `AmbiguityExtractorRegistry` without baking domain-specific syntax
   parsers into this horizontal SDK.
@@ -58,20 +58,11 @@ class UnknownStatus(StrEnum):
 
 
 class EpistemicTier(StrEnum):
-    """Epistemic promotion tier (`E1` strongest, `E3` provisional)."""
+    """Epistemic confidence tier (`E1` strongest, `E3` provisional)."""
 
     E1 = "E1"
     E2 = "E2"
     E3 = "E3"
-
-
-class PromotionGateVerdict(StrEnum):
-    """Pre-promotion gate decision."""
-
-    PASS_E1 = "PASS_E1"
-    PASS_BOUNDED_E2_E3 = "PASS_BOUNDED_E2_E3"
-    BLOCK_UNRESOLVED_IN_REPO = "BLOCK_UNRESOLVED_IN_REPO"
-    REFRAME_OR_REFUTE = "REFRAME_OR_REFUTE"
 
 
 _RESOLVED_STATUSES: frozenset[UnknownStatus] = frozenset(
@@ -514,58 +505,53 @@ class AmbiguityFrontier:
             cap = _strictest_tier(cap, u_cap)
         return cap
 
-    def evaluate_promotion_gate(
+    def observe_frontier(
         self, *, requested_tier: EpistemicTier | str = EpistemicTier.E1
     ) -> dict[str, Any]:
-        """Evaluate whether the candidate finding may be promoted and at what epistemic tier."""
+        """Emit a non-gating observational summary of the current ambiguity frontier."""
         req_tier = _coerce_enum(requested_tier, EpistemicTier, "requested_tier")
-        blockers = self.open_blockers()
+        local_unresolved = self.open_blockers()
         probes = self.probe_unknowns()
         irreducibles = self.irreducible_unknowns()
         flips = self.flipping_unknowns()
         max_tier = self.max_allowed_epistemic_tier()
 
         if flips:
-            verdict = PromotionGateVerdict.REFRAME_OR_REFUTE
-            allowed = False
+            frontier_state = "refuted_or_reframed"
             effective_tier: EpistemicTier | None = None
-        elif blockers:
-            verdict = PromotionGateVerdict.BLOCK_UNRESOLVED_IN_REPO
-            allowed = False
+        elif local_unresolved:
+            frontier_state = "unresolved_local"
             effective_tier = None
         elif probes or irreducibles:
-            verdict = PromotionGateVerdict.PASS_BOUNDED_E2_E3
-            allowed = True
+            frontier_state = "bounded_uncertainty"
             assert max_tier is not None
             effective_tier = _strictest_tier(req_tier, max_tier)
         else:
-            verdict = PromotionGateVerdict.PASS_E1
-            allowed = True
+            frontier_state = "clear"
             effective_tier = req_tier
 
         attachments = [
             u.to_bounded_uncertainty_attachment() for u in (*irreducibles, *probes)
         ]
-        counts = self._counts_dict(blockers, probes, irreducibles)
+        counts = self._counts_dict(local_unresolved, probes, irreducibles)
         return seal_document(
             {
-                "allowed_to_promote": allowed,
                 "bounded_uncertainty_attachments": attachments,
                 "candidate_id": self.candidate_id,
                 "counts": counts,
                 "domain": self.domain,
-                "e1_allowed": verdict == PromotionGateVerdict.PASS_E1,
+                "e1_supported": frontier_state == "clear",
                 "effective_tier": effective_tier.value if effective_tier is not None else None,
+                "frontier_state": frontier_state,
                 "irreducible_unknowns": [u.to_dict() for u in irreducibles],
-                "max_allowed_epistemic_tier": max_tier.value if max_tier is not None else None,
-                "open_blockers": [u.to_dict() for u in blockers],
+                "max_supported_epistemic_tier": max_tier.value if max_tier is not None else None,
+                "open_local_unknowns": [u.to_dict() for u in local_unresolved],
                 "premature_stop_hop": self.premature_stop_hop(),
                 "probe_unknowns": [u.to_dict() for u in probes],
                 "requested_tier": req_tier.value,
                 "requires_repro_or_downgrade": bool(probes),
                 "schema": OPEN_UNKNOWN_SCHEMA,
                 "unknowns": [u.to_dict() for u in self._unknowns.values()],
-                "verdict": verdict.value,
             }
         )
 

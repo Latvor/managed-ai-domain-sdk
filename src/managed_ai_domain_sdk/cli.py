@@ -5,8 +5,8 @@ Subcommands:
     audit-symmetry INPUT.json [--out FILE]
     audit-conservation INPUT.json [--out FILE]
     compounding-cost INPUT.json [--out FILE]
-    coverage-meters INPUT.json [--out FILE]
-    promotion-gate INPUT.json [--requested-tier E1|E2|E3] [--out FILE]
+    coverage-meters INPUT.json [--fail-on-incomplete] [--out FILE]
+    ambiguity-frontier INPUT.json [--requested-tier E1|E2|E3] [--out FILE]
     ecosystem-ownership-check INPUT.json [--fail-on-findings] [--out FILE]
     validate-binding REPO_DIR [--out FILE]
     self-check [--out FILE]
@@ -27,7 +27,6 @@ from .ambiguity import (
     AmbiguityFrontier,
     EpistemicTier,
     OpenUnknown,
-    PromotionGateVerdict,
     Resolvability,
     UnknownKind,
     UnknownStatus,
@@ -66,15 +65,8 @@ from .manifest import (
     validate_orientation_cue,
     validate_orientation_receipt,
 )
-from .sensor_binding import (
-    ACTION_COMPILE_TIER0,
-    ACTION_PRUNE_NOISY_COLLINEAR,
-    ACTION_RETAIN_Q4,
-    classify_nyquist_action,
-    validate_sensor_binding,
-)
+from .sensor_binding import validate_sensor_binding
 from .types import (
-    CALIBRATED_SCOUT_TIER,
     SELF_CHECK_SCHEMA,
     AttestationKey,
     CalibratedScoutSpec,
@@ -181,13 +173,13 @@ def run_coverage_meters(raw: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def run_promotion_gate(
+def run_ambiguity_frontier(
     raw: dict[str, Any], *, requested_tier: str | None = None
 ) -> dict[str, Any]:
-    """Evaluate `open-unknown/1` pre-promotion gate over a JSON frontier specification."""
+    """Emit a non-gating `open-unknown/1` observation over a JSON frontier specification."""
     frontier = AmbiguityFrontier.from_dict(raw)
     tier = requested_tier or str(raw.get("requested_tier", EpistemicTier.E1.value))
-    return frontier.evaluate_promotion_gate(requested_tier=tier)
+    return frontier.observe_frontier(requested_tier=tier)
 
 
 def run_ecosystem_ownership_check(raw: dict[str, Any]) -> dict[str, Any]:
@@ -237,9 +229,8 @@ def _check_lifecycle_and_coverage() -> tuple[bool, bool, CalibratedScoutSpec]:
         "small.txt", 0, sha256_text("sample record\n"), "slice0", "v1", "pol1"
     ).digest()
     scout = CalibratedScoutSpec(
-        scout_tier=CALIBRATED_SCOUT_TIER,
-        model_id="synthetic-scout",
-        effort="low",
+        model_id="synthetic-observer",
+        effort="standard",
         calibration_receipt_sha="b" * 64,
     )
     cov = plan_incremental_coverage(
@@ -340,7 +331,6 @@ def _check_orientation_and_binding(scout: CalibratedScoutSpec) -> bool:
                 "registry_format": "sensor-registry/1",
                 "operations": [
                     "plan-delta",
-                    "nyquist-gate",
                     "harvest-collisions",
                     "register-sensor",
                 ],
@@ -352,22 +342,18 @@ def _check_orientation_and_binding(scout: CalibratedScoutSpec) -> bool:
             },
             "transducer_policy": {
                 "scout": scout.to_dict(),
-                "mechanism": "A_direct_triad_with_repo_invariants",
-                "max_dimensions_per_prompt": 6,
                 "batch_policy": {"limit": 10, "default_size": 10},
             },
             "channels": [
-                {"sensor_id": "ch_brand", "tier": "tier0_deterministic"},
+                {"sensor_id": "ch_brand", "tier": "deterministic"},
                 {
                     "sensor_id": "ch_claim",
-                    "tier": "tier1_transducer",
-                    "q_levels": 4,
+                    "tier": "observational",
                     "covered_dimensions": ["S065"],
                 },
                 {
                     "sensor_id": "c_fidelity",
-                    "tier": "tier1_transducer",
-                    "q_levels": 4,
+                    "tier": "observational",
                     "open_residual": True,
                 },
             ],
@@ -377,13 +363,11 @@ def _check_orientation_and_binding(scout: CalibratedScoutSpec) -> bool:
         bool(cue["valid"])
         and bool(receipt["valid"])
         and bool(sb["valid"])
-        and classify_nyquist_action(sigma_norm=0.0, kappa_w=1.0) == ACTION_COMPILE_TIER0
-        and classify_nyquist_action(sigma_norm=0.08, kappa_w=0.92) == ACTION_RETAIN_Q4
-        and classify_nyquist_action(sigma_norm=0.30, kappa_w=0.0) == ACTION_PRUNE_NOISY_COLLINEAR
+        and sb["channel_tiers"] == {"deterministic": 1, "observational": 2}
     )
 
 
-def _check_ambiguity_and_gate() -> bool:
+def _check_ambiguity_frontier() -> bool:
     frontier = AmbiguityFrontier(candidate_id="self-check-candidate", domain="generic")
     frontier.add(
         OpenUnknown(
@@ -403,7 +387,7 @@ def _check_ambiguity_and_gate() -> bool:
             anchor="artifact:1",
         )
     )
-    blocked = frontier.evaluate_promotion_gate()
+    initial = frontier.observe_frontier()
     frontier.resolve(
         "u_repo",
         status=UnknownStatus.resolved_confirmed,
@@ -411,12 +395,12 @@ def _check_ambiguity_and_gate() -> bool:
         evidence_anchor="registry:14",
         hop_index=1,
     )
-    bounded = frontier.evaluate_promotion_gate()
+    unqualified = frontier.observe_frontier()
     return (
-        blocked["verdict"] == PromotionGateVerdict.BLOCK_UNRESOLVED_IN_REPO.value
-        and bounded["verdict"] == PromotionGateVerdict.BLOCK_UNRESOLVED_IN_REPO.value
-        and bounded["max_allowed_epistemic_tier"] is None
-        and len(bounded["bounded_uncertainty_attachments"]) == 1
+        initial["frontier_state"] == "unresolved_local"
+        and unqualified["frontier_state"] == "unresolved_local"
+        and unqualified["max_supported_epistemic_tier"] is None
+        and len(unqualified["bounded_uncertainty_attachments"]) == 1
     )
 
 
@@ -552,7 +536,7 @@ def run_self_check() -> tuple[int, dict[str, Any]]:
     lifecycle_ok, coverage_ok, scout = _check_lifecycle_and_coverage()
     attention_ok = _check_attention_and_cost()
     binding_ok = _check_orientation_and_binding(scout)
-    ambiguity_ok = _check_ambiguity_and_gate()
+    ambiguity_ok = _check_ambiguity_frontier()
     ownership_ok = _check_ecosystem_ownership()
     ports_ok = _check_contracts_and_ports()
     all_ok = (
@@ -568,7 +552,7 @@ def run_self_check() -> tuple[int, dict[str, Any]]:
         {
             "all_passed": all_ok,
             "checks": {
-                "ambiguity_frontier_and_promotion_gate": ambiguity_ok,
+                "ambiguity_frontier": ambiguity_ok,
                 "attention_symmetry_conservation_cost": attention_ok,
                 "contracts_and_ports": ports_ok,
                 "coverage_o_delta_and_meters": coverage_ok,
@@ -615,20 +599,25 @@ def _build_parser() -> argparse.ArgumentParser:
         "coverage-meters", help="compute the 5 universal Ingestion-Done coverage meters"
     )
     p_cov.add_argument("input", help="JSON with anchor/chunk/flag/escalation counts")
+    p_cov.add_argument(
+        "--fail-on-incomplete",
+        action="store_true",
+        help="exit 1 if coverage or supplied probe evidence is incomplete",
+    )
     p_cov.add_argument("--out", help="optional JSON output path")
 
-    p_gate = sub.add_parser(
-        "promotion-gate",
-        help="evaluate open-unknown/1 pre-promotion gate on a frontier JSON document",
+    p_amb = sub.add_parser(
+        "ambiguity-frontier",
+        help="emit a non-gating open-unknown/1 observation over a frontier JSON document",
     )
-    p_gate.add_argument("input", help="JSON with candidate_id, domain, and unknowns[]")
-    p_gate.add_argument(
+    p_amb.add_argument("input", help="JSON with candidate_id, domain, and unknowns[]")
+    p_amb.add_argument(
         "--requested-tier",
         choices=["E1", "E2", "E3"],
         default=None,
         help="override requested epistemic tier",
     )
-    p_gate.add_argument("--out", help="optional JSON output path")
+    p_amb.add_argument("--out", help="optional JSON output path")
 
     p_own = sub.add_parser(
         "ecosystem-ownership-check",
@@ -673,15 +662,16 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "coverage-meters":
         coverage = run_coverage_meters(_load_json(Path(args.input)))
         _emit(coverage, args.out)
-        probe_gated = "probe_evidence" in coverage
-        return 1 if probe_gated and not coverage["meters"]["ingestion_done"] else 0
-    if args.command == "promotion-gate":
-        doc = run_promotion_gate(
+        if args.fail_on_incomplete and not coverage["meters"]["ingestion_done"]:
+            return 1
+        return 0
+    if args.command == "ambiguity-frontier":
+        doc = run_ambiguity_frontier(
             _load_json(Path(args.input)),
             requested_tier=args.requested_tier,
         )
         _emit(doc, args.out)
-        return 0 if doc["allowed_to_promote"] else 1
+        return 0
     if args.command == "ecosystem-ownership-check":
         doc = run_ecosystem_ownership_check(_load_json(Path(args.input)))
         _emit(doc, args.out)

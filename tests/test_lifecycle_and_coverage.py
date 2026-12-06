@@ -6,7 +6,6 @@ import pytest
 
 from managed_ai_domain_sdk import (
     CoverageBatchPolicy, GENERAL_BATCH_POLICY,
-    CALIBRATED_SCOUT_TIER,
     LIFECYCLE_STAGES,
     AttestationKey,
     CalibratedScoutSpec,
@@ -25,9 +24,9 @@ from managed_ai_domain_sdk import (
 )
 
 
-def _calibrated_scout(model_id: str = "gpt-6.2-sol", effort: str = "low") -> CalibratedScoutSpec:
+def _calibrated_scout(model_id: str = "synthetic-observer", effort: str = "standard") -> CalibratedScoutSpec:
     return CalibratedScoutSpec(
-        scout_tier=CALIBRATED_SCOUT_TIER,
+        scout_tier="observer",
         model_id=model_id,
         effort=effort,
         calibration_receipt_sha="a" * 64,
@@ -159,72 +158,53 @@ def test_chunk_blob_no_middle_truncation_over_12kb_and_utf8_safety() -> None:
 @pytest.mark.parametrize(
     "model_id,effort",
     [
-        ("gpt-6.2-sol", "low"),
-        ("terra", "medium"),
-        ("terra-medium", "medium"),
-        ("gpt-6.2-sol", "medium"),
+        ("observer-a", "low"),
+        ("observer-b", "medium"),
+        ("custom-lightweight-model", ""),
+        ("observer-c", "high"),
     ],
 )
-def test_runtime_launchable_calibrated_scouts_accepted(model_id: str, effort: str) -> None:
+def test_observer_specs_accepted_without_model_or_tier_bans(model_id: str, effort: str) -> None:
     scout = _calibrated_scout(model_id=model_id, effort=effort)
     validate_tier1_policy(
-        domain="code",
+        domain="alpha",
         policy=CoverageBatchPolicy(5, 5),
         scout=scout,
-        mechanism="A_direct_triad_with_repo_invariants",
+        mechanism="direct",
         batch_size=5,
     )
 
 
-@pytest.mark.parametrize(
-    "bad_model",
-    ["flash_lite", "flash-lite", "gemini-2.0-flash-lite", "gemini-2.5-flash-lite", ""],
-)
-def test_calibrated_scout_rejects_prohibited_solo_models(bad_model: str) -> None:
-    with pytest.raises(DomainSdkError, match="prohibited"):
-        _calibrated_scout(model_id=bad_model).validate()
-
-
-def test_calibrated_scout_rejects_wrong_tier_bad_effort_and_missing_receipt() -> None:
-    with pytest.raises(DomainSdkError, match="scout_tier"):
-        CalibratedScoutSpec(
-            scout_tier="uncalibrated_tier",
-            model_id="gpt-6.2-sol",
-            effort="low",
-            calibration_receipt_sha="a" * 64,
-        ).validate()
-
-    with pytest.raises(DomainSdkError, match="effort"):
-        CalibratedScoutSpec(
-            scout_tier=CALIBRATED_SCOUT_TIER,
-            model_id="gpt-6.2-sol",
-            effort="extreme",
-            calibration_receipt_sha="a" * 64,
-        ).validate()
+def test_observer_spec_validates_structural_fields_only() -> None:
+    with pytest.raises(DomainSdkError, match="model_id"):
+        _calibrated_scout(model_id="   ").validate()
 
     with pytest.raises(DomainSdkError, match="calibration_receipt_sha"):
         CalibratedScoutSpec(
-            scout_tier=CALIBRATED_SCOUT_TIER,
-            model_id="gpt-6.2-sol",
+            scout_tier="observer",
+            model_id="observer-a",
             effort="low",
             calibration_receipt_sha="not-a-sha",
         ).validate()
 
+    # Empty calibration_receipt_sha and arbitrary scout_tier are permitted structurally
+    CalibratedScoutSpec(model_id="observer-a").validate()
+
     with pytest.raises(DomainSdkError, match="batch_size"):
         validate_tier1_policy(
-            domain="code",
+            domain="alpha",
             policy=CoverageBatchPolicy(5, 5),
             scout=_calibrated_scout(),
-            mechanism="A_direct_triad",
+            mechanism="direct",
             batch_size=6,
         )
 
-    with pytest.raises(DomainSdkError, match="Mechanism A"):
+    with pytest.raises(DomainSdkError, match="mechanism"):
         validate_tier1_policy(
-            domain="writing",
+            domain="beta",
             policy=GENERAL_BATCH_POLICY,
             scout=_calibrated_scout(),
-            mechanism="summary_compressed_b",
+            mechanism="   ",
             batch_size=5,
         )
 

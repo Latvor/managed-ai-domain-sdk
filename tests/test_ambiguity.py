@@ -22,7 +22,6 @@ from managed_ai_domain_sdk import (
     DomainSdkError,
     EpistemicTier,
     OpenUnknown,
-    PromotionGateVerdict,
     Resolvability,
     UnknownKind,
     UnknownStatus,
@@ -78,7 +77,7 @@ def test_all_unknown_kinds_and_resolvability_levels_across_domains() -> None:
     assert rebuilt.to_dict() == frontier.to_dict()
 
 
-def test_resolvable_in_repo_hard_blocks_promotion_until_verbatim_evidence() -> None:
+def test_resolvable_in_repo_reports_unresolved_local_until_qualified_evidence() -> None:
     frontier = AmbiguityFrontier(candidate_id="cand-guard-bypass", domain="generic", basis=fixture("PerspectiveBasis"))
     frontier.add(
         OpenUnknown(
@@ -90,18 +89,18 @@ def test_resolvable_in_repo_hard_blocks_promotion_until_verbatim_evidence() -> N
         )
     )
 
-    gate_blocked = frontier.evaluate_promotion_gate(requested_tier=EpistemicTier.E1)
-    assert gate_blocked["schema"] == OPEN_UNKNOWN_SCHEMA
-    assert gate_blocked["verdict"] == PromotionGateVerdict.BLOCK_UNRESOLVED_IN_REPO.value
-    assert gate_blocked["allowed_to_promote"] is False
-    assert gate_blocked["e1_allowed"] is False
-    assert gate_blocked["max_allowed_epistemic_tier"] is None
-    assert gate_blocked["effective_tier"] is None
-    assert len(gate_blocked["open_blockers"]) == 1
+    obs_initial = frontier.observe_frontier(requested_tier=EpistemicTier.E1)
+    assert obs_initial["schema"] == OPEN_UNKNOWN_SCHEMA
+    assert obs_initial["frontier_state"] == "unresolved_local"
+    assert obs_initial["e1_supported"] is False
+    assert obs_initial["max_supported_epistemic_tier"] is None
+    assert obs_initial["effective_tier"] is None
+    assert len(obs_initial["open_local_unknowns"]) == 1
+    assert "verdict" not in obs_initial
+    assert "allowed_to_promote" not in obs_initial
 
-    gate_e3 = frontier.evaluate_promotion_gate(requested_tier=EpistemicTier.E3)
-    assert gate_e3["verdict"] == PromotionGateVerdict.BLOCK_UNRESOLVED_IN_REPO.value
-    assert gate_e3["allowed_to_promote"] is False
+    obs_e3 = frontier.observe_frontier(requested_tier=EpistemicTier.E3)
+    assert obs_e3["frontier_state"] == "unresolved_local"
 
     with pytest.raises(DomainSdkError, match="resolvable_in_repo"):
         frontier.mark_bounded_uncertainty("u_guard", note="skipping check")
@@ -116,18 +115,17 @@ def test_resolvable_in_repo_hard_blocks_promotion_until_verbatim_evidence() -> N
         evidence_anchor="routes:19",
         hop_index=1,
     )
-    assert not frontier.evaluate_promotion_gate()["e1_allowed"]
+    assert not frontier.observe_frontier()["e1_supported"]
     current = frontier.get("u_guard")
     proof, _ = _qualified_fixture(frontier, current)
     apply_qualified_return(frontier, "u_guard", acceptance=proof)
-    gate_pass = frontier.evaluate_promotion_gate(requested_tier=EpistemicTier.E1)
-    assert gate_pass["verdict"] == PromotionGateVerdict.PASS_E1.value
-    assert gate_pass["allowed_to_promote"] is True
-    assert gate_pass["e1_allowed"] is True
-    assert gate_pass["max_allowed_epistemic_tier"] == EpistemicTier.E1.value
-    assert gate_pass["effective_tier"] == EpistemicTier.E1.value
-    assert gate_pass["counts"]["resolved_confirmed"] == 1
-    assert gate_pass["premature_stop_hop"]["detected"] is False
+    obs_clear = frontier.observe_frontier(requested_tier=EpistemicTier.E1)
+    assert obs_clear["frontier_state"] == "clear"
+    assert obs_clear["e1_supported"] is True
+    assert obs_clear["max_supported_epistemic_tier"] == EpistemicTier.E1.value
+    assert obs_clear["effective_tier"] == EpistemicTier.E1.value
+    assert obs_clear["counts"]["resolved_confirmed"] == 1
+    assert obs_clear["premature_stop_hop"]["detected"] is False
 
 
 def test_irreducible_and_probe_unknowns_cap_epistemic_tier_below_e1() -> None:
@@ -146,14 +144,13 @@ def test_irreducible_and_probe_unknowns_cap_epistemic_tier_below_e1() -> None:
         note="Edge proxy config lives outside this repository.",
     )
 
-    gate_e2 = frontier.evaluate_promotion_gate(requested_tier=EpistemicTier.E1)
-    assert gate_e2["verdict"] == PromotionGateVerdict.PASS_BOUNDED_E2_E3.value
-    assert gate_e2["allowed_to_promote"] is True
-    assert gate_e2["e1_allowed"] is False
-    assert gate_e2["max_allowed_epistemic_tier"] == EpistemicTier.E2.value
-    assert gate_e2["effective_tier"] == EpistemicTier.E2.value
-    assert len(gate_e2["bounded_uncertainty_attachments"]) == 1
-    att = gate_e2["bounded_uncertainty_attachments"][0]
+    obs_e2 = frontier.observe_frontier(requested_tier=EpistemicTier.E1)
+    assert obs_e2["frontier_state"] == "bounded_uncertainty"
+    assert obs_e2["e1_supported"] is False
+    assert obs_e2["max_supported_epistemic_tier"] == EpistemicTier.E2.value
+    assert obs_e2["effective_tier"] == EpistemicTier.E2.value
+    assert len(obs_e2["bounded_uncertainty_attachments"]) == 1
+    att = obs_e2["bounded_uncertainty_attachments"][0]
     assert att["tag"] == BOUNDED_UNCERTAINTY_TAG
     assert att["tier_cap"] == EpistemicTier.E2.value
 
@@ -166,12 +163,12 @@ def test_irreducible_and_probe_unknowns_cap_epistemic_tier_below_e1() -> None:
             anchor="runner:15",
         )
     )
-    gate_e3 = frontier.evaluate_promotion_gate(requested_tier=EpistemicTier.E1)
-    assert gate_e3["verdict"] == PromotionGateVerdict.PASS_BOUNDED_E2_E3.value
-    assert gate_e3["max_allowed_epistemic_tier"] == EpistemicTier.E3.value
-    assert gate_e3["effective_tier"] == EpistemicTier.E3.value
-    assert gate_e3["requires_repro_or_downgrade"] is True
-    assert len(gate_e3["bounded_uncertainty_attachments"]) == 2
+    obs_e3 = frontier.observe_frontier(requested_tier=EpistemicTier.E1)
+    assert obs_e3["frontier_state"] == "bounded_uncertainty"
+    assert obs_e3["max_supported_epistemic_tier"] == EpistemicTier.E3.value
+    assert obs_e3["effective_tier"] == EpistemicTier.E3.value
+    assert obs_e3["requires_repro_or_downgrade"] is True
+    assert len(obs_e3["bounded_uncertainty_attachments"]) == 2
 
     with pytest.raises(DomainSdkError, match="cannot allow epistemic tier E1"):
         frontier.mark_bounded_uncertainty("u_live", note="bad cap", max_tier_cap=EpistemicTier.E1)
@@ -215,11 +212,10 @@ def test_premature_stop_hop_diagnostics_on_refuted_and_reframed_unknowns() -> No
         hop_index=4,
     )
 
-    gate = frontier.evaluate_promotion_gate()
-    assert gate["verdict"] == PromotionGateVerdict.REFRAME_OR_REFUTE.value
-    assert gate["allowed_to_promote"] is False
-    assert gate["max_allowed_epistemic_tier"] is None
-    psh = gate["premature_stop_hop"]
+    obs = frontier.observe_frontier()
+    assert obs["frontier_state"] == "refuted_or_reframed"
+    assert obs["max_supported_epistemic_tier"] is None
+    psh = obs["premature_stop_hop"]
     assert psh["detected"] is True
     assert psh["flipping_unknown_count"] == 2
     assert psh["min_flip_hop"] == 2
@@ -286,9 +282,9 @@ def test_open_ambiguity_extractor_registry_plugin_contract() -> None:
         anchor_prefix="spec.txt",
         domain="sample-domain",
     )
-    gate = frontier.evaluate_promotion_gate()
-    assert gate["verdict"] == PromotionGateVerdict.BLOCK_UNRESOLVED_IN_REPO.value
-    assert gate["counts"]["open_resolvable_in_repo"] == 1
+    obs = frontier.observe_frontier()
+    assert obs["frontier_state"] == "unresolved_local"
+    assert obs["counts"]["open_resolvable_in_repo"] == 1
 
     with pytest.raises(DomainSdkError, match="no ambiguity extractor registered"):
         reg.get("missing-domain")
@@ -297,13 +293,13 @@ def test_open_ambiguity_extractor_registry_plugin_contract() -> None:
     assert "test-plugin-check" in get_default_extractor_registry().registered_keys()
 
 
-def test_cli_promotion_gate_and_self_check(tmp_path: Path) -> None:
+def test_cli_ambiguity_frontier_and_self_check(tmp_path: Path) -> None:
     code, self_doc = run_self_check()
     assert code == 0
-    assert self_doc["checks"]["ambiguity_frontier_and_promotion_gate"] is True
+    assert self_doc["checks"]["ambiguity_frontier"] is True
 
-    blocked_file = tmp_path / "blocked.json"
-    blocked_file.write_text(
+    unresolved_file = tmp_path / "unresolved.json"
+    unresolved_file.write_text(
         json.dumps(
             {
                 "schema": OPEN_UNKNOWN_SCHEMA,
@@ -321,9 +317,9 @@ def test_cli_promotion_gate_and_self_check(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    p_blk = _run_cli("promotion-gate", str(blocked_file))
-    assert p_blk.returncode == 1
-    assert json.loads(p_blk.stdout)["verdict"] == "BLOCK_UNRESOLVED_IN_REPO"
+    p_obs = _run_cli("ambiguity-frontier", str(unresolved_file))
+    assert p_obs.returncode == 0, p_obs.stderr
+    assert json.loads(p_obs.stdout)["frontier_state"] == "unresolved_local"
 
     pass_file = tmp_path / "pass.json"
     pass_file.write_text(
@@ -346,15 +342,15 @@ def test_cli_promotion_gate_and_self_check(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    p_ok = _run_cli("promotion-gate", str(pass_file), "--requested-tier", "E1")
-    assert p_ok.returncode == 1, p_ok.stderr
-    assert json.loads(p_ok.stdout)["verdict"] == "BLOCK_UNRESOLVED_IN_REPO"
+    p_ok = _run_cli("ambiguity-frontier", str(pass_file), "--requested-tier", "E1")
+    assert p_ok.returncode == 0, p_ok.stderr
+    assert json.loads(p_ok.stdout)["frontier_state"] == "unresolved_local"
 
     bad_file = tmp_path / "bad.json"
     bad_file.write_text(
         '{"unknowns": [{"unknown_id": "x", "kind": "invalid"}]}\n', encoding="utf-8"
     )
-    p_bad = _run_cli("promotion-gate", str(bad_file))
+    p_bad = _run_cli("ambiguity-frontier", str(bad_file))
     assert p_bad.returncode == 2
     assert "Traceback" not in p_bad.stderr
 
@@ -408,15 +404,15 @@ def test_open_unknown_legacy_and_guarded_return():
         current = frontier.resolve('u', status=UnknownStatus.resolved_confirmed, evidence=evidence)
         assert frontier.open_blockers() == (current,)
         assert frontier.max_allowed_epistemic_tier() is None
-        assert not frontier.evaluate_promotion_gate()['e1_allowed']
+        assert not frontier.observe_frontier()['e1_supported']
         reopened = AmbiguityFrontier.from_dict(frontier.to_dict())
         assert reopened.to_dict() == frontier.to_dict()
-        assert not reopened.evaluate_promotion_gate()['e1_allowed']
+        assert not reopened.observe_frontier()['e1_supported']
     proof, records = _qualified_fixture(frontier, current)
     wrong = QualifiedLocalResolution(replace(proof.record, proposition='other'), proof.resolve)
     with pytest.raises(DomainSdkError):
         apply_qualified_return(frontier, 'u', acceptance=wrong)
     apply_qualified_return(frontier, 'u', acceptance=proof)
-    assert frontier.evaluate_promotion_gate()['e1_allowed']
+    assert frontier.observe_frontier()['e1_supported']
     records.clear()
-    assert not frontier.evaluate_promotion_gate()['e1_allowed']
+    assert not frontier.observe_frontier()['e1_supported']

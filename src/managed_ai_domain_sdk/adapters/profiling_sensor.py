@@ -1,4 +1,4 @@
-"""Process adapter for the shared `profiling.py sensor-discovery` producer.
+"""Process adapter for an external profiling sensor-discovery CLI.
 
 This is the only SDK module that starts a process. Contract and port modules never
 import it; callers reach it through `managed_ai_domain_sdk.sensor_binding` (kept for
@@ -8,17 +8,20 @@ existing importers) or import it explicitly.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from ..types import REQUIRED_PROFILING_OPS, DomainSdkError, require, strict_json_loads
+from ..types import DomainSdkError, require, strict_json_loads
 
 CREATE_NO_WINDOW: int = (
     getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
 )
+
+_OPERATION_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}\Z")
 
 # src/managed_ai_domain_sdk/adapters/profiling_sensor.py -> repository root
 _DEFAULT_ANCHOR = Path(__file__).resolve().parents[3]
@@ -44,10 +47,18 @@ def invoke_profiling_sensor_discovery(
     extra_args: Sequence[str] = (),
     *,
     profiling_cli: Path | None = None,
+    allowed_operations: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Delegate to `profiling.py sensor-discovery <op>` with CREATE_NO_WINDOW and strict JSON."""
-    allowed = (*REQUIRED_PROFILING_OPS, "self-check")
-    require(operation in allowed, f"unsupported sensor-discovery operation {operation!r}")
+    require(
+        isinstance(operation, str) and bool(_OPERATION_RE.match(operation)),
+        f"unsupported sensor-discovery operation {operation!r}",
+    )
+    if allowed_operations is not None:
+        require(
+            operation in allowed_operations,
+            f"unsupported sensor-discovery operation {operation!r}",
+        )
     label = f"profiling sensor-discovery {operation}"
     cli = profiling_cli or locate_profiling_cli()
     require(

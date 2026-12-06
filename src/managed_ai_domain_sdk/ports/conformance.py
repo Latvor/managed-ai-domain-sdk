@@ -1,16 +1,16 @@
 """Conformance checks for vertical bindings and plan backends.
 
 `validate_binding(repo_root)` is what `python -m managed_ai_domain_sdk validate-binding`
-runs. It reads `domain.json` and `bindings/binding.json` and checks entry modules
-statically. It never imports or executes vertical code and never writes.
+runs. It reads `domain.json` and `bindings/binding.json` and checks declared manifest
+pins, relative file paths, and optional caller-supplied runtime `DomainProvider` or
+`entry_resolver` checks without parsing source ASTs or executing vertical code.
 
 `run_compiler_vectors` runs the shared plan vectors against any `PlanCompilerPort`.
 """
 
 from __future__ import annotations
 
-import ast
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -24,27 +24,17 @@ from ..contracts.binding import (
 from ..contracts.plan import PlanIR, PlanRefused
 from ..types import DomainSdkError, seal_document, sha256_bytes, strict_json_loads
 from .plan_compiler import PlanCompilerPort
+from .provider import DomainProvider
 
 CONFORMANCE_SCHEMA = "domain-binding-conformance/1"
 COMPILER_CONFORMANCE_SCHEMA = "plan-backend-conformance/1"
 
-
-def _top_level_symbols(source: bytes, label: str) -> set[str]:
-    try:
-        tree = ast.parse(source, filename=label)
-    except SyntaxError as exc:
-        raise DomainSdkError(f"{label}: does not parse ({exc.msg})") from exc
-    names: set[str] = set()
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            names.add(node.name)
-        elif isinstance(node, ast.Assign):
-            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            names.add(node.target.id)
-        elif isinstance(node, ast.ImportFrom | ast.Import):
-            names.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
-    return names
+_PORT_METHODS: dict[str, str] = {
+    "intake": "observe",
+    "propose": "propose",
+    "evidence": "verify",
+    "publish": "project",
+}
 
 
 def _binding_location(root: Path, errors: list[str]) -> tuple[str, str | None]:
@@ -72,8 +62,13 @@ def _binding_location(root: Path, errors: list[str]) -> tuple[str, str | None]:
     return DEFAULT_BINDING_PATH, pinned
 
 
-def validate_binding(repo_root: Path | str) -> dict[str, Any]:
-    """Check a vertical repository's `domain-binding/1` plug-in surface."""
+def validate_binding(
+    repo_root: Path | str,
+    *,
+    provider: DomainProvider | None = None,
+    entry_resolver: Callable[[Path, str, str], bool] | None = None,
+) -> dict[str, Any]:
+    """Check a vertical repository's `domain-binding/1` manifest and optional runtime provider."""
     root = Path(repo_root)
     errors: list[str] = []
     if not root.is_dir():
@@ -98,7 +93,15 @@ def validate_binding(repo_root: Path | str) -> dict[str, Any]:
             doc_errors, summary = binding_errors(doc)
             errors.extend(doc_errors)
             if not doc_errors:
-                errors.extend(_repository_errors(root, doc, summary))
+                errors.extend(
+                    _repository_errors(
+                        root,
+                        doc,
+                        summary,
+                        provider=provider,
+                        entry_resolver=entry_resolver,
+                    )
+                )
 
     report = {
         "binding_path": rel_path,
@@ -117,9 +120,25 @@ def validate_binding(repo_root: Path | str) -> dict[str, Any]:
     return seal_document(report)
 
 
-def _repository_errors(root: Path, doc: Mapping[str, Any], summary: Mapping[str, Any]) -> list[str]:
+def _repository_errors(
+    root: Path,
+    doc: Mapping[str, Any],
+    summary: Mapping[str, Any],
+    *,
+    provider: DomainProvider | None = None,
+    entry_resolver: Callable[[Path, str, str], bool] | None = None,
+) -> list[str]:
     errors: list[str] = []
-    symbols: dict[str, set[str]] = {}
+    if provider is not None:
+        if not isinstance(provider, DomainProvider):
+            errors.append("provider does not implement DomainProvider protocol")
+        else:
+            desc = provider.descriptor()
+            if desc.provider_id != summary.get("domain"):
+                errors.append(
+                    f"provider descriptor id {desc.provider_id!r} does not match "
+                    f"binding domain {summary.get('domain')!r}"
+                )
     for name in PORT_NAMES:
         port = summary["ports"][name]
         if port.get("status") != "supported":
@@ -129,15 +148,12 @@ def _repository_errors(root: Path, doc: Mapping[str, Any], summary: Mapping[str,
         if not target.is_file():
             errors.append(f"ports.{name}.entry {path} not found")
             continue
-        if path not in symbols:
-            try:
-                symbols[path] = _top_level_symbols(target.read_bytes(), path)
-            except DomainSdkError as exc:
-                errors.append(str(exc))
-                symbols[path] = set()
-                continue
-        if symbol not in symbols[path]:
-            errors.append(f"ports.{name}.entry {path} does not define {symbol}")
+        if entry_resolver is not None and not entry_resolver(target, path, symbol):
+            errors.append(f"ports.{name}.entry {path} does not expose {symbol}")
+        if provider is not None:
+            method_name = _PORT_METHODS[name]
+            if not callable(getattr(provider, method_name, None)):
+                errors.append(f"provider missing callable {method_name} for supported port {name}")
         for listed in (*port.get("sources", ()), *port.get("schemas", ())):
             if not safe_relative_path(listed) or not (root / listed).is_file():
                 errors.append(f"ports.{name} references missing file {listed}")

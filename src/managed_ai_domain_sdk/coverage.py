@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from .types import (
-    ALLOWED_MECHANISMS,
     COVERAGE_SCHEMA,
     DEFAULT_MAX_CHUNK_BYTES,
     DEFAULT_OVERLAP_BYTES,
@@ -160,17 +159,15 @@ GENERAL_BATCH_POLICY = CoverageBatchPolicy(10, 10)
 def validate_tier1_policy(
     *,
     domain: str,
-    scout: CalibratedScoutSpec,
+    scout: CalibratedScoutSpec | None,
     mechanism: str,
     batch_size: int,
     policy: CoverageBatchPolicy | None = None,
 ) -> None:
-    """Enforce calibrated runtime-launchable scout tier, Mechanism A, and Batch-Density Law."""
-    scout.validate()
-    require(
-        mechanism in ALLOWED_MECHANISMS,
-        f"mechanism {mechanism!r} must be an allowed Mechanism A contract",
-    )
+    """Validate structural coverage batching parameters without model or tier bans."""
+    if scout is not None:
+        scout.validate()
+    require(isinstance(mechanism, str) and bool(mechanism.strip()), "mechanism must be non-empty")
     require(bool(domain.strip()), "domain must be nonempty")
     require(isinstance(policy, CoverageBatchPolicy), "unbound coverage batch policy")
     require(type(batch_size) is int and 1 <= batch_size <= policy.limit,
@@ -260,8 +257,8 @@ def plan_incremental_coverage(
     sensor_version: str,
     policy_context_sha: str,
     domain: str,
-    scout: CalibratedScoutSpec,
-    mechanism: str = "A_direct_triad_with_repo_invariants",
+    scout: CalibratedScoutSpec | None = None,
+    mechanism: str = "direct",
     batch_size: int | None = None,
     policy: CoverageBatchPolicy | None = None,
     max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
@@ -319,14 +316,14 @@ def plan_incremental_coverage(
                     }
                 )
 
-    scout_dict = scout.to_dict()
+    scout_dict = scout.to_dict() if scout is not None else None
     batches = [
         {
             "batch_index": idx // eff_batch,
             "item_count": len(delta_items[idx : idx + eff_batch]),
             "items": delta_items[idx : idx + eff_batch],
             "mechanism": mechanism,
-            "scout": scout_dict,
+            **({"scout": scout_dict} if scout_dict is not None else {}),
         }
         for idx in range(0, len(delta_items), eff_batch)
     ]
@@ -341,21 +338,23 @@ def plan_incremental_coverage(
         empty_span_chunks=empty_span_chunks,
         probe_evidence=probe_evidence,
     )
+    policy_doc: dict[str, Any] = {
+        "batch_size": eff_batch,
+        "domain": norm_dom,
+        "max_chunk_bytes": max_chunk_bytes,
+        "mechanism": mechanism,
+        "no_middle_truncation": True,
+        "overlap_bytes": overlap_bytes,
+        "policy_context_sha": policy_context_sha,
+        "sensor_version": sensor_version,
+    }
+    if scout_dict is not None:
+        policy_doc["scout"] = scout_dict
     plan: dict[str, Any] = {
         "batches": batches,
         "delta_chunks": len(delta_items),
         "meters": meter_doc["meters"],
-        "policy": {
-            "batch_size": eff_batch,
-            "domain": norm_dom,
-            "max_chunk_bytes": max_chunk_bytes,
-            "mechanism": mechanism,
-            "no_middle_truncation": True,
-            "overlap_bytes": overlap_bytes,
-            "policy_context_sha": policy_context_sha,
-            "scout": scout_dict,
-            "sensor_version": sensor_version,
-        },
+        "policy": policy_doc,
         "schema": COVERAGE_SCHEMA,
         "sensor_layer": meter_doc["sensor_layer"],
         "totals": meter_doc["totals"],
