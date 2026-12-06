@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from managed_ai_domain_sdk import (
+    MANIFEST_AUDIT_SCHEMA,
     DomainSdkError,
     locate_domain_manifest,
     sha256_bytes,
@@ -17,8 +18,6 @@ from managed_ai_domain_sdk import (
     validate_orientation_cue,
     validate_orientation_receipt,
 )
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _build_synthetic_domain(
@@ -131,6 +130,9 @@ def test_validate_domain_manifest_root_and_nested_layouts(tmp_path: Path) -> Non
     assert res_flat["readiness"]["has_4stage_lifecycle"] is True
     assert res_flat["readiness"]["has_sensor_binding"] is True
     assert res_flat["readiness"]["has_orientation_contract"] is True
+    assert res_flat["schema"] == MANIFEST_AUDIT_SCHEMA == "domain-sdk-manifest-audit/1"
+    assert res_flat["catalogue_source_count"] >= 1
+    assert res_flat["entry_source_count"] >= 1
 
     d_nested = _build_synthetic_domain(tmp_path / "nested", nested=True)
     assert locate_domain_manifest(d_nested) == (d_nested / "domain" / "domain.json").resolve()
@@ -138,6 +140,9 @@ def test_validate_domain_manifest_root_and_nested_layouts(tmp_path: Path) -> Non
     assert res_nested["passed"] is True
     assert res_nested["manifest_relpath"] == "domain/domain.json"
     assert res_nested["readiness"]["has_sensor_binding"] is False
+    assert res_nested["schema"] == MANIFEST_AUDIT_SCHEMA
+    assert res_nested["catalogue_source_count"] >= 1
+    assert res_nested["entry_source_count"] >= 1
 
 
 def test_validate_domain_manifest_detects_pin_and_second_hop_breaks(tmp_path: Path) -> None:
@@ -232,31 +237,6 @@ def test_orientation_cue_rejects_malformed_cluster_ids(bad_cluster_id: str) -> N
     cue["entered_cluster"] = bad_cluster_id
     with pytest.raises(DomainSdkError, match="invalid entered_cluster"):
         validate_orientation_cue(cue)
-
-
-def test_live_all_seven_sibling_domains_parse_cleanly() -> None:
-    projects_root = REPO_ROOT.parent.parent
-    domains = (
-        "ai-system-building",
-        "research",
-        "products",
-        "writing",
-        "presentation",
-        "media",
-        "business",
-    )
-    present = [projects_root / f"managed-ai-domain-{d}" / "trunk" for d in domains]
-    if not all(p.is_dir() for p in present):
-        pytest.skip("all 7 sibling managed-ai-domain-* repositories not present")
-
-    results = {p.parent.name: validate_domain_manifest(p) for p in present}
-    assert len(results) == 7
-    for name, audit in results.items():
-        assert audit["schema"] == "domain-sdk-manifest-audit/1", name
-        assert audit["catalogue_source_count"] >= 1, name
-        assert audit["entry_source_count"] >= 1, name
-    assert results["managed-ai-domain-writing"]["passed"] is True
-    assert results["managed-ai-domain-writing"]["readiness"]["has_sensor_binding"] is True
 
 
 def test_validate_domain_manifest_respects_sealed_exposure_custody(tmp_path: Path) -> None:
