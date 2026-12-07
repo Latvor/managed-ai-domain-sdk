@@ -39,6 +39,14 @@ PUBLIC_NAMES = (
     "SliceState", "SourceCut", "Subscriber", "Ticket", "ToolEffect", "TurnAddress",
     "TurnAdmission", "ValueRank", "Wait", "WaitKind", "WakeState", "WatchState", "WorkDuty",
 )
+NEUTRAL_ALIASES = {
+    "AskExternalInquiry": "AskResearch",
+    "InquiryAck": "ResearchAck",
+    "InquiryFindingV1": "ResearchFindingV1",
+    "InquiryOrigin": "ResearchOrigin",
+    "InquiryReceiptV1": "ResearchReceiptV1",
+    "InquiryRequestV1": "ResearchInquiryRequestV1",
+}
 SUBMODULES = (
     "anchors", "duties", "effects", "findings", "frontier", "receipts", "refs", "registration",
     "settlement",
@@ -52,7 +60,7 @@ def _submodule(name: str) -> object:
 def test_shim_all_matches_pinned_surface_and_package() -> None:
     assert len(PUBLIC_NAMES) == len(set(PUBLIC_NAMES)) == 101
     assert list(inquiry_wire.__all__) == list(PUBLIC_NAMES)
-    assert sorted(inquiry.__all__) == sorted(PUBLIC_NAMES)
+    assert sorted(inquiry.__all__) == sorted((*PUBLIC_NAMES, *NEUTRAL_ALIASES))
     schema = json.loads(files("managed_ai_domain_sdk").joinpath("inquiry_schema.json").read_bytes())
     assert set(schema["$defs"]) == set(PUBLIC_NAMES)
 
@@ -62,6 +70,14 @@ def test_shim_and_package_root_resolve_to_the_same_objects() -> None:
         shape = getattr(inquiry, name)
         assert getattr(inquiry_wire, name) is shape, name
         assert getattr(managed_ai_domain_sdk, name) is shape, name
+    for neutral, legacy in NEUTRAL_ALIASES.items():
+        shape = getattr(inquiry, legacy)
+        assert getattr(inquiry, neutral) is shape, neutral
+        assert getattr(managed_ai_domain_sdk, neutral) is shape, neutral
+    assert (
+        managed_ai_domain_sdk.prepare_inquiry_request
+        is managed_ai_domain_sdk.prepare_research_request
+    )
     for i in range(1, 11):
         assert getattr(inquiry_wire, f"_NativeCommand{i}") is getattr(
             _submodule("settlement"), f"_NativeCommand{i}"
@@ -74,7 +90,7 @@ def test_submodules_partition_the_surface() -> None:
         for symbol in _submodule(name).__all__:
             assert symbol not in owners, f"{symbol} in {owners.get(symbol)} and {name}"
             owners[symbol] = name
-    assert set(owners) == set(PUBLIC_NAMES)
+    assert set(owners) == set((*PUBLIC_NAMES, *NEUTRAL_ALIASES))
     on_disk = {p.stem for p in INQUIRY_DIR.glob("*.py")} - {"__init__"}
     assert on_disk == set(SUBMODULES)
 

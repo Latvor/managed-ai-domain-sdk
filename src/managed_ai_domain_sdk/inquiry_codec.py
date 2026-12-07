@@ -13,6 +13,14 @@ from .types import DomainSdkError, require, sha256_bytes, strict_json_loads
 
 _SCHEMA = json.loads(files(__package__).joinpath('inquiry_schema.json').read_bytes())
 _DEFS = _SCHEMA['$defs']
+NEUTRAL_WIRE_ALIASES: dict[str, str] = {
+    'AskExternalInquiry': 'AskResearch',
+    'InquiryAck': 'ResearchAck',
+    'InquiryFindingV1': 'ResearchFindingV1',
+    'InquiryOrigin': 'ResearchOrigin',
+    'InquiryReceiptV1': 'ResearchReceiptV1',
+    'InquiryRequestV1': 'ResearchInquiryRequestV1',
+}
 _SAFE_INT = 2**53 - 1
 _SET_FIELDS = frozenset({
     'PerspectiveBasis.cut_vector', 'LocalSearch.cut_vector',
@@ -116,23 +124,30 @@ def _validate(value: Any, rule: dict) -> None:
         _validate(value, rule['then'])
 
 
+def _canonical_definition_name(name: str) -> str:
+    return NEUTRAL_WIRE_ALIASES.get(name, name)
+
+
 def _definition(name: str) -> dict:
-    require(name in _DEFS, f'unknown wire definition: {name}')
-    return _DEFS[name]
+    canonical = _canonical_definition_name(name)
+    require(canonical in _DEFS, f'unknown wire definition: {name}')
+    return _DEFS[canonical]
 
 
 def decode_wire(definition: str, payload: bytes) -> object:
+    canonical = _canonical_definition_name(definition)
     value = strict_json_loads(payload, require_object=False)
     _json_value(value)
-    _validate(value, _definition(definition))
-    _normal(value, {'$ref': f'#/$defs/{definition}'})
+    _validate(value, _definition(canonical))
+    _normal(value, {'$ref': f'#/$defs/{canonical}'})
     return value
 
 
 def encode_wire(definition: str, value: object) -> bytes:
+    canonical = _canonical_definition_name(definition)
     _json_value(value)
-    _validate(value, _definition(definition))
-    _normal(value, {'$ref': f'#/$defs/{definition}'})
+    _validate(value, _definition(canonical))
+    _normal(value, {'$ref': f'#/$defs/{canonical}'})
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
 
 

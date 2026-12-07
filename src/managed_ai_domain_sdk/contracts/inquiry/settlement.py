@@ -185,7 +185,11 @@ SettlementProposal = TypedDict('SettlementProposal', {
 
 type ValueRank = Literal['low', 'medium', 'high', 'uncertain']
 
+# Domain-neutral canonical alias over the frozen generation-1 command shape.
+AskExternalInquiry = AskResearch
+
 __all__ = [
+    'AskExternalInquiry',
     'AskResearch',
     'Branch',
     'BranchJudgment',

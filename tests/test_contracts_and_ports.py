@@ -50,11 +50,76 @@ SRC_DIR = REPO_ROOT / "src" / "managed_ai_domain_sdk"
 PURE_DIRS = (SRC_DIR / "contracts", SRC_DIR / "ports")
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
 
-VERTICAL_RE = re.compile(
-    r"\b(products?|writing|research|media|business|presentation|ai-system-building|"
-    r"code-review-workflows|code-workflows)\b",
-    re.IGNORECASE,
+VERTICAL_WORDS = frozenset({
+    "product",
+    "products",
+    "writing",
+    "research",
+    "media",
+    "business",
+    "presentation",
+})
+VERTICAL_HYPHENATED = (
+    "ai-system-building",
+    "code-review-workflows",
+    "code-workflows",
 )
+_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_CAMEL_SUBTOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|\d+")
+# Frozen generation-1 inquiry wire identifiers pinned by inquiry_schema.json
+# (SHA-256 a42955778beb61aa6a97e3a1653da291658535f816b6ceade3296a74ff333ec3)
+# and shared across live downstream wire consumers. Domain-neutral canonical aliases
+# (InquiryRequestV1, InquiryAck, InquiryFindingV1, InquiryOrigin, InquiryReceiptV1,
+# AskExternalInquiry) live beside them; no new vertical-named identifiers may be added.
+FROZEN_GEN1_INQUIRY_WIRE_ALLOWLIST: dict[str, frozenset[str]] = {
+    "contracts/inquiry/__init__.py": frozenset({
+        "AskResearch",
+        "ResearchAck",
+        "ResearchFindingV1",
+        "ResearchInquiryRequestV1",
+        "ResearchOrigin",
+        "ResearchReceiptV1",
+    }),
+    "contracts/inquiry/duties.py": frozenset({"research_receipts_ref"}),
+    "contracts/inquiry/findings.py": frozenset({
+        "ResearchAck",
+        "ResearchFindingV1",
+        "ResearchInquiryRequestV1",
+        "ResearchOrigin",
+        "ResearchReceiptV1",
+        "research_register",
+    }),
+    "contracts/inquiry/settlement.py": frozenset({
+        "AskResearch",
+        "ResearchInquiryRequestV1",
+        "request_research",
+    }),
+}
+
+
+def _vertical_leaks(
+    text: str,
+    *,
+    allowed_identifiers: frozenset[str] = frozenset(),
+) -> list[str]:
+    """Detect standalone, hyphenated, CamelCase-embedded, or snake_case-embedded vertical names."""
+    leaks: list[str] = []
+    lowered = text.lower()
+    for compound in VERTICAL_HYPHENATED:
+        if compound in lowered:
+            leaks.append(compound)
+    for raw in _IDENTIFIER_RE.findall(text):
+        if raw in allowed_identifiers:
+            continue
+        subtokens: list[str] = []
+        for seg in raw.split("_"):
+            if seg:
+                subtokens.extend(_CAMEL_SUBTOKEN_RE.findall(seg))
+        if any(tok.lower() in VERTICAL_WORDS for tok in subtokens):
+            leaks.append(raw)
+    return sorted(set(leaks))
+
+
 MODEL_RE = re.compile(
     r"gpt-|gemini|claude|sonnet|opus|haiku|llama|mistral|flash[-_]lite|\bterra\b|\bsol\b",
     re.IGNORECASE,
@@ -336,16 +401,43 @@ def test_contracts_and_ports_sources_are_pure_and_neutral() -> None:
                 "noqa",
             ):
                 assert token not in text, f"{rel} contains {token!r}"
-            assert VERTICAL_RE.search(text) is None, f"vertical domain name in {rel}"
+            allowed = FROZEN_GEN1_INQUIRY_WIRE_ALLOWLIST.get(rel, frozenset())
+            leaks = _vertical_leaks(text, allowed_identifiers=allowed)
+            assert leaks == [], f"vertical domain name(s) {leaks} in {rel}"
             assert MODEL_RE.search(text) is None, f"model name in {rel}"
 
 
 def test_cli_self_check_and_types_name_no_vertical_domain_or_model() -> None:
     cli_text = (SRC_DIR / "cli.py").read_text(encoding="utf-8")
-    assert VERTICAL_RE.search(cli_text) is None
+    assert _vertical_leaks(cli_text) == []
     assert MODEL_RE.search(cli_text) is None
     types_text = (SRC_DIR / "types.py").read_text(encoding="utf-8")
     assert "import subprocess" not in types_text and "import os" not in types_text
+
+
+def test_vertical_hygiene_scanner_catches_embedded_camelcase_and_snakecase_names() -> None:
+    sample = (
+        "class ProductsCanvasGate: pass\n"
+        "def run_media_probe(): return writing_register\n"
+        "AskBusiness = TypedDict('AskBusiness', {'research_helper': 'str'})\n"
+        "ResearchHelperV2 = TypedDict('ResearchHelperV2', {'schema': 'ai-system-building'})\n"
+    )
+    leaks = _vertical_leaks(sample)
+    for expected in (
+        "AskBusiness",
+        "ProductsCanvasGate",
+        "ResearchHelperV2",
+        "ai-system-building",
+        "research_helper",
+        "run_media_probe",
+        "writing_register",
+    ):
+        assert expected in leaks, f"missed embedded vertical leak {expected!r}: {leaks}"
+    # Un-allowlisted Research* symbol is still caught even when frozen Gen-1 wire names are allowed.
+    allowed = FROZEN_GEN1_INQUIRY_WIRE_ALLOWLIST["contracts/inquiry/findings.py"]
+    assert _vertical_leaks("ResearchAck ResearchHelperV2", allowed_identifiers=allowed) == [
+        "ResearchHelperV2"
+    ]
 
 
 def test_only_the_adapter_starts_processes_and_package_graph_is_acyclic() -> None:

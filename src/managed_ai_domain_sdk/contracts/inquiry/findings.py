@@ -185,6 +185,13 @@ type WakeState = Literal['queued', 'resumed', 'rejected_stale', 'needs_reframe',
 
 type WatchState = Literal['dedupe', 'ready_to_post', 'post_pending', 'post_outcome_unknown', 'watching', 'assess_reply', 'answered', 'awaiting_owner', 'cancelled', 'transferred']
 
+# Domain-neutral canonical aliases over frozen generation-1 inquiry wire shapes.
+InquiryAck = ResearchAck
+InquiryFindingV1 = ResearchFindingV1
+InquiryOrigin = ResearchOrigin
+InquiryReceiptV1 = ResearchReceiptV1
+InquiryRequestV1 = ResearchInquiryRequestV1
+
 __all__ = [
     'Authorization',
     'EvidenceGrade',
@@ -195,7 +202,12 @@ __all__ = [
     'FindingDisposition',
     'FindingPublish',
     'GradedClaim',
+    'InquiryAck',
+    'InquiryFindingV1',
     'InquiryKind',
+    'InquiryOrigin',
+    'InquiryReceiptV1',
+    'InquiryRequestV1',
     'Question',
     'ResearchAck',
     'ResearchFindingV1',

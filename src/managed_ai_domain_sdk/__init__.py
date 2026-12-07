@@ -234,11 +234,25 @@ __all__ = [
 ]
 
 from .coverage import CoverageBatchPolicy, GENERAL_BATCH_POLICY
-from .inquiry_codec import decode_wire, encode_wire, semantic_action_digest, finding_transfer_digest
+from .inquiry_codec import (
+    NEUTRAL_WIRE_ALIASES,
+    decode_wire,
+    encode_wire,
+    finding_transfer_digest,
+    semantic_action_digest,
+)
 from .inquiry import (CandidateContext, LocalFindingAssessment, CapabilityBinding, AttentionConvention,
     QualifiedLocalResolution, project_candidate_context, validate_model_effect, check_frontier_step,
-    evaluate_local_boundary, prepare_research_request, assess_finding_delivery, check_settlement,
+    evaluate_local_boundary, prepare_inquiry_request, prepare_research_request, assess_finding_delivery, check_settlement,
     bind_capability, check_recue, check_attention_event, apply_qualified_return)
+from .contracts.inquiry import (
+    AskExternalInquiry,
+    InquiryAck,
+    InquiryFindingV1,
+    InquiryOrigin,
+    InquiryReceiptV1,
+    InquiryRequestV1,
+)
 from .inquiry_wire import (
     AnchorAck,
     AnchorEvent,
@@ -342,4 +356,4 @@ from .inquiry_wire import (
     WatchState,
     WorkDuty,
 )
-__all__ += ['AnchorAck', 'AnchorEvent', 'AnchorReceipt', 'AskResearch', 'AttentionAnchor', 'AttentionDirective', 'AttentionEvent', 'AttentionPriority', 'Authorization', 'Branch', 'BranchJudgment', 'CandidatePage', 'Closure', 'Continue', 'Cost', 'DecisionValue', 'Defer', 'Direction', 'Disposition', 'DutyRead', 'DutyState', 'EdgePageWrite', 'EdgeWitness', 'EffectReceipt', 'EffectState', 'EvidenceGrade', 'EvidenceOffer', 'EvidencePolarity', 'EvidenceReturn', 'ExternalEvidence', 'ExternalInquiry', 'Fence', 'FindingDelivery', 'FindingDisposition', 'FindingPublish', 'FrontierPage', 'FrontierRead', 'FuelLink', 'GateInput', 'GitSpan', 'GradedClaim', 'GraphRefV2', 'InquiryKind', 'Investigate', 'Joint', 'LocalSearch', 'Locator', 'Mode', 'ModelCall', 'NativeCommand', 'Nominate', 'OverlapJudgment', 'OverlapKind', 'PageState', 'PerspectiveBasis', 'PerspectiveCandidate', 'PortFailure', 'PrepareTurn', 'PriorityEvent', 'ProbeOutcome', 'ProbeRoster', 'Question', 'ReceiveState', 'ReceiverPage', 'ReceiverQuery', 'ReceiverReceipt', 'RegisterAck', 'Registration', 'ReorgKind', 'Reorganize', 'ResearchAck', 'ResearchFindingV1', 'ResearchInquiryRequestV1', 'ResearchOrigin', 'ResearchReceiptV1', 'Residual', 'ResumeWake', 'ReturnSubmission', 'ReviewHandle', 'ReviewRequest', 'RipplePage', 'RippleRequest', 'Selection', 'Send', 'Settle', 'SettlementProposal', 'SliceReceipt', 'SliceRequest', 'SliceState', 'SourceCut', 'Subscriber', 'Ticket', 'ToolEffect', 'TurnAddress', 'TurnAdmission', 'ValueRank', 'Wait', 'WaitKind', 'WakeState', 'WatchState', 'WorkDuty', 'CoverageBatchPolicy', 'GENERAL_BATCH_POLICY', 'decode_wire', 'encode_wire', 'semantic_action_digest', 'finding_transfer_digest', 'CandidateContext', 'LocalFindingAssessment', 'CapabilityBinding', 'AttentionConvention', 'QualifiedLocalResolution', 'project_candidate_context', 'validate_model_effect', 'check_frontier_step', 'evaluate_local_boundary', 'prepare_research_request', 'assess_finding_delivery', 'check_settlement', 'bind_capability', 'check_recue', 'check_attention_event', 'apply_qualified_return']
+__all__ += ['AnchorAck', 'AnchorEvent', 'AnchorReceipt', 'AskExternalInquiry', 'AskResearch', 'AttentionAnchor', 'AttentionDirective', 'AttentionEvent', 'AttentionPriority', 'Authorization', 'Branch', 'BranchJudgment', 'CandidatePage', 'Closure', 'Continue', 'Cost', 'DecisionValue', 'Defer', 'Direction', 'Disposition', 'DutyRead', 'DutyState', 'EdgePageWrite', 'EdgeWitness', 'EffectReceipt', 'EffectState', 'EvidenceGrade', 'EvidenceOffer', 'EvidencePolarity', 'EvidenceReturn', 'ExternalEvidence', 'ExternalInquiry', 'Fence', 'FindingDelivery', 'FindingDisposition', 'FindingPublish', 'FrontierPage', 'FrontierRead', 'FuelLink', 'GateInput', 'GitSpan', 'GradedClaim', 'GraphRefV2', 'InquiryAck', 'InquiryFindingV1', 'InquiryKind', 'InquiryOrigin', 'InquiryReceiptV1', 'InquiryRequestV1', 'Investigate', 'Joint', 'LocalSearch', 'Locator', 'Mode', 'ModelCall', 'NativeCommand', 'Nominate', 'OverlapJudgment', 'OverlapKind', 'PageState', 'PerspectiveBasis', 'PerspectiveCandidate', 'PortFailure', 'PrepareTurn', 'PriorityEvent', 'ProbeOutcome', 'ProbeRoster', 'Question', 'ReceiveState', 'ReceiverPage', 'ReceiverQuery', 'ReceiverReceipt', 'RegisterAck', 'Registration', 'ReorgKind', 'Reorganize', 'ResearchAck', 'ResearchFindingV1', 'ResearchInquiryRequestV1', 'ResearchOrigin', 'ResearchReceiptV1', 'Residual', 'ResumeWake', 'ReturnSubmission', 'ReviewHandle', 'ReviewRequest', 'RipplePage', 'RippleRequest', 'Selection', 'Send', 'Settle', 'SettlementProposal', 'SliceReceipt', 'SliceRequest', 'SliceState', 'SourceCut', 'Subscriber', 'Ticket', 'ToolEffect', 'TurnAddress', 'TurnAdmission', 'ValueRank', 'Wait', 'WaitKind', 'WakeState', 'WatchState', 'WorkDuty', 'CoverageBatchPolicy', 'GENERAL_BATCH_POLICY', 'NEUTRAL_WIRE_ALIASES', 'decode_wire', 'encode_wire', 'semantic_action_digest', 'finding_transfer_digest', 'CandidateContext', 'LocalFindingAssessment', 'CapabilityBinding', 'AttentionConvention', 'QualifiedLocalResolution', 'project_candidate_context', 'validate_model_effect', 'check_frontier_step', 'evaluate_local_boundary', 'prepare_inquiry_request', 'prepare_research_request', 'assess_finding_delivery', 'check_settlement', 'bind_capability', 'check_recue', 'check_attention_event', 'apply_qualified_return']

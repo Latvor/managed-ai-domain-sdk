@@ -148,12 +148,12 @@ def evaluate_local_boundary(question: Question, local_search: LocalSearch, propo
     return 'partial'
 
 
-def prepare_research_request(request: ResearchInquiryRequestV1, *, binding: CapabilityBinding,
-                             boundary: SettlementProposal,
-                             resolve_boundary: Callable[[LocalSearch, Question], VerifiedLocalBoundary]) -> ResearchInquiryRequestV1:
-    encode_wire('ResearchInquiryRequestV1', request)
+def prepare_inquiry_request(request: ResearchInquiryRequestV1, *, binding: CapabilityBinding,
+                            boundary: SettlementProposal,
+                            resolve_boundary: Callable[[LocalSearch, Question], VerifiedLocalBoundary]) -> ResearchInquiryRequestV1:
+    encode_wire('InquiryRequestV1', request)
     binding.reopen(request['basis'])
-    require(boundary['basis'] == request['basis'], 'research basis mismatch')
+    require(boundary['basis'] == request['basis'], 'inquiry basis mismatch')
     require(evaluate_local_boundary(request['question'], request['local_search'], boundary,
                                     resolve_boundary=resolve_boundary) == 'local_boundary',
             'external need not established')
@@ -161,6 +161,9 @@ def prepare_research_request(request: ResearchInquiryRequestV1, *, binding: Capa
     require(request['origin']['unknown_ref'] == request['reply']['unknown_ref'], 'unknown mismatch')
     require(request['reply']['assurance_criterion'] == request['question']['answer_criterion'], 'criterion mismatch')
     return request
+
+
+prepare_research_request = prepare_inquiry_request
 
 
 @dataclass(frozen=True)

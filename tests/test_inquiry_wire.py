@@ -83,6 +83,19 @@ def test_schema_resource_and_local_roundtrips():
             value = fixture(name)
             assert json.loads(encode_wire(name, value)) == value
             assert decode_wire(name, json.dumps(value).encode()) == value
+    # Domain-neutral codec aliases round-trip identically over the frozen Gen-1 wire schema.
+    for neutral, canonical in (
+        ('AskExternalInquiry', 'AskResearch'),
+        ('InquiryAck', 'ResearchAck'),
+        ('InquiryFindingV1', 'ResearchFindingV1'),
+        ('InquiryOrigin', 'ResearchOrigin'),
+        ('InquiryReceiptV1', 'ResearchReceiptV1'),
+        ('InquiryRequestV1', 'ResearchInquiryRequestV1'),
+    ):
+        value = fixture(canonical)
+        encoded = encode_wire(neutral, value)
+        assert encoded == encode_wire(canonical, value)
+        assert decode_wire(neutral, encoded) == value
 
 
 def test_wire_negative_controls():
