@@ -9,6 +9,8 @@ from typing import Any
 
 from .types import (
     CATALOGUE_FORMAT,
+    COORD_CLUSTER_ORIENTATION_CUE_SCHEMA,
+    COORD_ORIENTATION_RECEIPT_SCHEMA,
     DOMAIN_FORMAT,
     MANIFEST_AUDIT_SCHEMA,
     NODE_CLUSTER_ORIENTATION_CUE_SCHEMA,
@@ -35,7 +37,7 @@ _VALID_CUE_MODES: frozenset[str] = frozenset(
         "mode_2_compass_branch_and_rejoin",
     }
 )
-_CUE_KEYS: frozenset[str] = frozenset(
+_CUE_REQUIRED_KEYS: frozenset[str] = frozenset(
     {
         "schema",
         "crossing_level",
@@ -44,10 +46,13 @@ _CUE_KEYS: frozenset[str] = frozenset(
         "pinned_edition",
         "trigger_witness",
         "authoritative_entry_sources",
-        "attention_recipe",
         "composition_mode_hint",
         "required_before_commit",
     }
+)
+_CUE_KEYS: frozenset[str] = _CUE_REQUIRED_KEYS | {"attention_recipe"}
+_COORD_CUE_KEYS: frozenset[str] = frozenset(
+    {"cue_digest", "entered_clusters", "entry_sources", "seam_contract"}
 )
 _RECEIPT_KEYS: frozenset[str] = frozenset(
     {
@@ -60,6 +65,29 @@ _RECEIPT_KEYS: frozenset[str] = frozenset(
         "prior_override_check",
     }
 )
+_COORD_RECEIPT_KEYS: frozenset[str] = frozenset(
+    {"cue_digest", "consulted_sources", "prior_defaults_overridden"}
+)
+
+
+def _is_within_root(path: Path, root: Path) -> bool:
+    try:
+        return path.is_relative_to(root)
+    except ValueError:
+        return False
+
+
+def _resolve_contained(base: Path, rel: str, root: Path, label: str) -> Path:
+    require(
+        isinstance(rel, str)
+        and bool(rel.strip())
+        and not rel.startswith(("/", "\\"))
+        and not Path(rel).is_absolute(),
+        f"{label} must be a repository-relative path, got {rel!r}",
+    )
+    cand = (base / rel).resolve()
+    require(_is_within_root(cand, root), f"{label} escapes repository root: {rel!r}")
+    return cand
 
 
 def locate_domain_manifest(repo_root: Path) -> Path:
@@ -99,8 +127,9 @@ def _extract_second_hop_pointers(base_dir: Path, entry_files: list[Path]) -> tup
 
 
 def _check_catalogue_pins(
-    manifest_dir: Path, dom: Mapping[str, Any]
+    manifest_dir: Path, dom: Mapping[str, Any], repo_root: Path
 ) -> tuple[dict[str, dict[str, Any]], list[str], str, int]:
+    root_resolved = repo_root.resolve()
     cat_ref = dom.get("catalogue")
     require(
         isinstance(cat_ref, Mapping)
@@ -109,7 +138,9 @@ def _check_catalogue_pins(
         "domain.json requires catalogue.{path, sha256}",
     )
     assert isinstance(cat_ref, Mapping)
-    cat_path = (manifest_dir / str(cat_ref["path"])).resolve()
+    cat_path = _resolve_contained(
+        manifest_dir, str(cat_ref["path"]), root_resolved, "catalogue.path"
+    )
     require(cat_path.is_file(), f"missing catalogue file: {cat_ref['path']}")
     cat_raw = cat_path.read_bytes()
     actual_cat_sha = sha256_bytes(cat_raw)
@@ -128,7 +159,11 @@ def _check_catalogue_pins(
     require(isinstance(sources, list), "catalogue.json requires sources list")
     assert isinstance(sources, list)
 
-    source_root = (manifest_dir / str(dom.get("source_root", "."))).resolve()
+    source_root_raw = dom.get("source_root", ".")
+    require(isinstance(source_root_raw, str), "source_root must be a string")
+    source_root = _resolve_contained(
+        manifest_dir, str(source_root_raw), root_resolved, "source_root"
+    )
     by_id: dict[str, dict[str, Any]] = {}
     sealed_count = 0
     for row in sources:
@@ -144,7 +179,17 @@ def _check_catalogue_pins(
         if not isinstance(rel_path, str):
             errors.append(f"{sid}: missing path")
             continue
+        if (
+            not rel_path.strip()
+            or rel_path.startswith(("/", "\\"))
+            or Path(rel_path).is_absolute()
+        ):
+            errors.append(f"{sid}: path escapes repository root: {rel_path}")
+            continue
         fpath = (source_root / rel_path).resolve()
+        if not _is_within_root(fpath, root_resolved):
+            errors.append(f"{sid}: path escapes repository root: {rel_path}")
+            continue
         if row.get("exposure") == "sealed":
             sealed_count += 1
             raw_bytes = row.get("bytes")
@@ -170,6 +215,7 @@ def _check_catalogue_pins(
 
 def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
     """Validate domain.json, catalogue.json pins, entry_sources, 2nd-hop pointers, and readiness."""
+    root_resolved = repo_root.resolve()
     manifest_path = locate_domain_manifest(repo_root)
     manifest_dir = manifest_path.parent
     dom_raw = manifest_path.read_bytes()
@@ -179,8 +225,10 @@ def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
     domain_id = str(dom.get("id", "")).strip()
     require(bool(domain_id), "domain.json requires non-empty id")
 
-    by_id, errors, cat_sha, sealed_count = _check_catalogue_pins(manifest_dir, dom)
-    source_root = (manifest_dir / str(dom.get("source_root", "."))).resolve()
+    by_id, errors, cat_sha, sealed_count = _check_catalogue_pins(manifest_dir, dom, root_resolved)
+    source_root = _resolve_contained(
+        manifest_dir, str(dom.get("source_root", ".")), root_resolved, "source_root"
+    )
 
     entry_ids_raw = dom.get("entry_sources")
     require(
@@ -193,8 +241,16 @@ def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
         if not isinstance(eid, str) or eid not in by_id:
             errors.append(f"entry_source not in catalogue: {eid!r}")
             continue
-        epath = (source_root / str(by_id[eid]["path"])).resolve()
-        if epath.is_file():
+        rel_entry = by_id[eid].get("path")
+        if (
+            not isinstance(rel_entry, str)
+            or not rel_entry.strip()
+            or rel_entry.startswith(("/", "\\"))
+            or Path(rel_entry).is_absolute()
+        ):
+            continue
+        epath = (source_root / rel_entry).resolve()
+        if _is_within_root(epath, root_resolved) and epath.is_file():
             entry_files.append(epath)
 
     second_hop_count, broken_second_hop = _extract_second_hop_pointers(repo_root, entry_files)
@@ -265,14 +321,21 @@ def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
 def validate_orientation_cue(doc: Mapping[str, Any]) -> dict[str, Any]:
     """Validate a `node-cluster-orientation-cue/1` payload aligned with managed-ai-node."""
     require(isinstance(doc, Mapping), "cue must be a JSON object")
-    unknown = set(doc.keys()) - _CUE_KEYS
-    missing = _CUE_KEYS - set(doc.keys())
-    require(not unknown, f"unexpected cue keys: {sorted(unknown)}")
-    require(not missing, f"missing cue keys: {sorted(missing)}")
+    schema = doc.get("schema")
+    if schema == COORD_CLUSTER_ORIENTATION_CUE_SCHEMA or (set(doc.keys()) & _COORD_CUE_KEYS):
+        raise DomainSdkError(
+            f"cue schema must be {NODE_CLUSTER_ORIENTATION_CUE_SCHEMA!r}; "
+            f"received coordination-layer orientation cue ({schema!r}); "
+            "route coordination cues to attention.check_recue"
+        )
     require(
-        doc["schema"] == NODE_CLUSTER_ORIENTATION_CUE_SCHEMA,
+        schema == NODE_CLUSTER_ORIENTATION_CUE_SCHEMA,
         f"cue schema must be {NODE_CLUSTER_ORIENTATION_CUE_SCHEMA!r}",
     )
+    unknown = set(doc.keys()) - _CUE_KEYS
+    missing = _CUE_REQUIRED_KEYS - set(doc.keys())
+    require(not unknown, f"unexpected cue keys: {sorted(unknown)}")
+    require(not missing, f"missing cue keys: {sorted(missing)}")
     require(
         doc["crossing_level"] in _VALID_CROSSING_LEVELS,
         f"invalid crossing_level: {doc['crossing_level']!r}",
@@ -281,8 +344,12 @@ def validate_orientation_cue(doc: Mapping[str, Any]) -> dict[str, Any]:
         doc["composition_mode_hint"] in _VALID_CUE_MODES,
         f"invalid composition_mode_hint: {doc['composition_mode_hint']!r}",
     )
-    entered = str(doc["entered_cluster"])
-    require(bool(_CLUSTER_ID_RE.match(entered)), f"invalid entered_cluster: {entered!r}")
+    entered = doc["entered_cluster"]
+    require(
+        isinstance(entered, str) and bool(_CLUSTER_ID_RE.match(entered)),
+        f"invalid entered_cluster: {entered!r}",
+    )
+    assert isinstance(entered, str)
     from_clusters = doc["from_clusters"]
     require(isinstance(from_clusters, list), "from_clusters must be a list")
     assert isinstance(from_clusters, list)
@@ -308,7 +375,15 @@ def validate_orientation_cue(doc: Mapping[str, Any]) -> dict[str, Any]:
                 isinstance(ref["sha256"], str) and bool(_SHA256_RE.match(ref["sha256"])),
                 "entry ref sha256 must be 64-hex",
             )
-    require(isinstance(doc["required_before_commit"], bool), "required_before_commit must be bool")
+    if "attention_recipe" in doc and doc["attention_recipe"] is not None:
+        require(
+            isinstance(doc["attention_recipe"], str) and bool(doc["attention_recipe"].strip()),
+            "attention_recipe must be a non-empty string when provided",
+        )
+    require(
+        doc["required_before_commit"] == NODE_ORIENTATION_RECEIPT_SCHEMA,
+        f"required_before_commit must be {NODE_ORIENTATION_RECEIPT_SCHEMA!r}",
+    )
     return {
         "crossing_level": doc["crossing_level"],
         "entered_cluster": entered,
@@ -321,14 +396,21 @@ def validate_orientation_cue(doc: Mapping[str, Any]) -> dict[str, Any]:
 def validate_orientation_receipt(doc: Mapping[str, Any]) -> dict[str, Any]:
     """Validate a `node-orientation-receipt/1` payload aligned with managed-ai-node."""
     require(isinstance(doc, Mapping), "receipt must be a JSON object")
+    schema = doc.get("schema")
+    if schema == COORD_ORIENTATION_RECEIPT_SCHEMA or (set(doc.keys()) & _COORD_RECEIPT_KEYS):
+        raise DomainSdkError(
+            f"receipt schema must be {NODE_ORIENTATION_RECEIPT_SCHEMA!r}; "
+            f"received coordination-layer orientation receipt ({schema!r}); "
+            "route coordination receipts to attention.check_recue"
+        )
+    require(
+        schema == NODE_ORIENTATION_RECEIPT_SCHEMA,
+        f"receipt schema must be {NODE_ORIENTATION_RECEIPT_SCHEMA!r}",
+    )
     unknown = set(doc.keys()) - _RECEIPT_KEYS
     missing = _RECEIPT_KEYS - set(doc.keys())
     require(not unknown, f"unexpected receipt keys: {sorted(unknown)}")
     require(not missing, f"missing receipt keys: {sorted(missing)}")
-    require(
-        doc["schema"] == NODE_ORIENTATION_RECEIPT_SCHEMA,
-        f"receipt schema must be {NODE_ORIENTATION_RECEIPT_SCHEMA!r}",
-    )
     for field in ("oriented_clusters", "crossed_clusters"):
         vals = doc[field]
         require(isinstance(vals, list), f"{field} must be a list")

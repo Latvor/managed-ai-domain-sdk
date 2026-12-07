@@ -15,6 +15,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 from ..types import DomainSdkError, canonical_json_bytes, sha256_bytes
@@ -22,6 +23,7 @@ from ..types import DomainSdkError, canonical_json_bytes, sha256_bytes
 PLAN_IR_EDITION = "managed-ai-plan-ir/1"
 PLAN_PROPOSAL_CONTRACT = "plan-proposal/1"
 PLAN_VERSION = 1
+MAX_OPTION_DEPTH = 32
 
 REFUSAL_CODES: tuple[str, ...] = (
     "version-or-scope",
@@ -89,11 +91,38 @@ def operation_family(op: str) -> str:
 def parse_compiler_ref(ref: str) -> tuple[str, str]:
     """Split `<backend-id>/<major>@<edition>` into `(backend_id, edition)`."""
     if not isinstance(ref, str) or ref.count("@") != 1:
-        raise DomainSdkError(f"compiler reference {ref!r} must be '<backend-id>/<major>@<edition>'")
+        raise PlanRefused(
+            "plan",
+            "adapter-edition",
+            f"compiler reference {ref!r} must be '<backend-id>/<major>@<edition>'",
+        )
     backend_id, edition = ref.split("@")
     if not _BACKEND_ID_RE.match(backend_id) or not _EDITION_RE.match(edition):
-        raise DomainSdkError(f"compiler reference {ref!r} must be '<backend-id>/<major>@<edition>'")
+        raise PlanRefused(
+            "plan",
+            "adapter-edition",
+            f"compiler reference {ref!r} must be '<backend-id>/<major>@<edition>'",
+        )
     return backend_id, edition
+
+
+def _freeze_value(value: Any, *, depth: int = 0) -> Any:
+    if depth > MAX_OPTION_DEPTH:
+        return value
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _freeze_value(v, depth=depth + 1) for k, v in value.items()})
+    if isinstance(value, list | tuple):
+        return tuple(_freeze_value(item, depth=depth + 1) for item in value)
+    return value
+
+
+def _normalize_number(value: int | float) -> int | float:
+    if type(value) is float:
+        if value == 0.0:
+            return 0
+        if value.is_integer():
+            return int(value)
+    return value
 
 
 def _canonical_options(options: Mapping[str, Any], step: str) -> dict[str, Any]:
@@ -101,28 +130,96 @@ def _canonical_options(options: Mapping[str, Any], step: str) -> dict[str, Any]:
         isinstance(options, Mapping), step, "unknown-option", "options must be an object"
     )
 
-    def check(value: Any) -> None:
+    def normalize(value: Any, depth: int) -> Any:
+        _refuse_unless(
+            depth <= MAX_OPTION_DEPTH,
+            step,
+            "unknown-option",
+            f"options nesting exceeds maximum depth {MAX_OPTION_DEPTH}",
+        )
         if isinstance(value, Mapping):
+            out: dict[str, Any] = {}
             for key, item in value.items():
                 _refuse_unless(
                     isinstance(key, str), step, "unknown-option", "option keys must be strings"
                 )
-                check(item)
-        elif isinstance(value, list | tuple):
-            for item in value:
-                check(item)
-        elif isinstance(value, float):
+                out[key] = normalize(item, depth + 1)
+            return out
+        if isinstance(value, list | tuple):
+            return [normalize(item, depth + 1) for item in value]
+        if type(value) is float:
             _refuse_unless(math.isfinite(value), step, "unknown-option", "non-finite option value")
-        else:
-            _refuse_unless(
-                value is None or isinstance(value, str | int | bool),
-                step,
-                "unknown-option",
-                f"option value of type {type(value).__name__} is not canonical JSON",
-            )
+            return _normalize_number(value)
+        _refuse_unless(
+            value is None or type(value) in (str, int, bool),
+            step,
+            "unknown-option",
+            f"option value of type {type(value).__name__} is not canonical JSON",
+        )
+        return value
 
-    check(options)
-    return dict(options)
+    try:
+        result = normalize(options, 0)
+    except RecursionError as exc:
+        raise PlanRefused(
+            step, "unknown-option", f"options nesting exceeds maximum depth {MAX_OPTION_DEPTH}"
+        ) from exc
+    assert isinstance(result, dict)
+    return result
+
+
+_PIN_KEYS: frozenset[str] = frozenset({"namespace", "key", "version", "sha256"})
+_LIMITS_KEYS: frozenset[str] = frozenset(
+    {
+        "nodes",
+        "steps",
+        "attempts",
+        "deadline_ms",
+        "idle_ms",
+        "output_bytes",
+        "artifact_bytes",
+        "session_calls",
+    }
+)
+_STEP_KEYS: frozenset[str] = frozenset(
+    {"id", "op", "effect", "inputs", "options", "selector", "result", "yield_after"}
+)
+_PLAN_KEYS: frozenset[str] = frozenset(
+    {
+        "edition",
+        "domain_id",
+        "scope",
+        "registration_ref",
+        "steps",
+        "limits",
+        "inputs",
+        "claim",
+        "returns",
+        "mode",
+        "expected_state",
+        "mode_evidence",
+        "plan_version",
+        "replay_key",
+    }
+)
+
+
+def _require_mapping_keys(
+    doc: Any, *, step: str, code: str, allowed: frozenset[str], required: frozenset[str], label: str
+) -> Mapping[str, Any]:
+    _refuse_unless(isinstance(doc, Mapping), step, code, f"{label} must be a JSON object")
+    assert isinstance(doc, Mapping)
+    unknown = sorted(set(doc) - allowed)
+    _refuse_unless(not unknown, step, "unknown-option", f"{label} has unknown keys {unknown}")
+    missing = sorted(required - set(doc))
+    _refuse_unless(not missing, step, code, f"{label} is missing required keys {missing}")
+    return doc
+
+
+def _require_str(value: Any, *, step: str, code: str, label: str) -> str:
+    _refuse_unless(isinstance(value, str), step, code, f"{label} must be a string")
+    assert isinstance(value, str)
+    return value
 
 
 @dataclass(frozen=True)
@@ -143,6 +240,18 @@ class ObservationPin:
             step,
             "unknown-input",
             "observation pin requires namespace and key",
+        )
+        _refuse_unless(
+            "/" not in self.namespace and "@" not in self.namespace,
+            step,
+            "unknown-input",
+            f"observation pin namespace {self.namespace!r} cannot contain '/' or '@'",
+        )
+        _refuse_unless(
+            "@" not in self.key,
+            step,
+            "unknown-input",
+            f"observation pin key {self.key!r} cannot contain '@'",
         )
         _refuse_unless(
             type(self.version) is int and self.version >= 0,
@@ -171,7 +280,26 @@ class ObservationPin:
 
     @classmethod
     def from_dict(cls, doc: Mapping[str, Any]) -> ObservationPin:
-        return cls(str(doc["namespace"]), str(doc["key"]), doc["version"], str(doc["sha256"]))
+        obj = _require_mapping_keys(
+            doc,
+            step="plan",
+            code="unknown-input",
+            allowed=_PIN_KEYS,
+            required=_PIN_KEYS,
+            label="observation pin",
+        )
+        pin = cls(
+            namespace=_require_str(
+                obj["namespace"], step="plan", code="unknown-input", label="pin.namespace"
+            ),
+            key=_require_str(obj["key"], step="plan", code="unknown-input", label="pin.key"),
+            version=obj["version"],
+            sha256=_require_str(
+                obj["sha256"], step="plan", code="unknown-input", label="pin.sha256"
+            ),
+        )
+        pin.validate()
+        return pin
 
 
 @dataclass(frozen=True)
@@ -230,7 +358,17 @@ class PlanLimits:
 
     @classmethod
     def from_dict(cls, doc: Mapping[str, Any]) -> PlanLimits:
-        return cls(**{key: doc[key] for key in cls.__dataclass_fields__ if key in doc})
+        obj = _require_mapping_keys(
+            doc,
+            step="plan",
+            code="node-budget",
+            allowed=_LIMITS_KEYS,
+            required=frozenset({"nodes", "steps"}),
+            label="limits",
+        )
+        limits = cls(**{key: obj[key] for key in cls.__dataclass_fields__ if key in obj})
+        limits.validate()
+        return limits
 
 
 @dataclass(frozen=True)
@@ -243,6 +381,10 @@ class PlanStepIR:
     selector: str = ""
     result: str = ""
     yield_after: str = "none"
+
+    def __post_init__(self) -> None:
+        if isinstance(self.options, Mapping):
+            object.__setattr__(self, "options", _freeze_value(self.options))
 
     @property
     def family(self) -> str:
@@ -262,15 +404,54 @@ class PlanStepIR:
 
     @classmethod
     def from_dict(cls, doc: Mapping[str, Any]) -> PlanStepIR:
+        obj = _require_mapping_keys(
+            doc,
+            step="plan",
+            code="identity-or-op",
+            allowed=_STEP_KEYS,
+            required=frozenset({"id", "op", "effect"}),
+            label="step",
+        )
+        step_id = _require_str(obj["id"], step="plan", code="identity-or-op", label="step.id")
+        op = _require_str(obj["op"], step=step_id, code="identity-or-op", label="step.op")
+        effect = _require_str(
+            obj["effect"], step=step_id, code="identity-or-op", label="step.effect"
+        )
+        raw_inputs = obj.get("inputs", ())
+        _refuse_unless(
+            isinstance(raw_inputs, list | tuple),
+            step_id,
+            "unknown-input",
+            "step.inputs must be a list of strings",
+        )
+        assert isinstance(raw_inputs, list | tuple)
+        inputs = tuple(
+            _require_str(item, step=step_id, code="unknown-input", label="step.inputs[]")
+            for item in raw_inputs
+        )
+        raw_options = obj.get("options", {})
+        options = _canonical_options(raw_options, step_id)
+        selector = _require_str(
+            obj.get("selector", ""), step=step_id, code="unknown-option", label="step.selector"
+        )
+        result = _require_str(
+            obj.get("result", ""), step=step_id, code="unknown-option", label="step.result"
+        )
+        yield_after = _require_str(
+            obj.get("yield_after", "none"),
+            step=step_id,
+            code="identity-or-op",
+            label="step.yield_after",
+        )
         return cls(
-            id=str(doc["id"]),
-            op=str(doc["op"]),
-            effect=str(doc["effect"]),
-            inputs=tuple(str(item) for item in doc.get("inputs", ())),
-            options=dict(doc.get("options", {})),
-            selector=str(doc.get("selector", "")),
-            result=str(doc.get("result", "")),
-            yield_after=str(doc.get("yield_after", "none")),
+            id=step_id,
+            op=op,
+            effect=effect,
+            inputs=inputs,
+            options=options,
+            selector=selector,
+            result=result,
+            yield_after=yield_after,
         )
 
 
@@ -295,12 +476,19 @@ class PlanIR:
     def families(self) -> frozenset[str]:
         return frozenset(step.family for step in self.steps)
 
+    def _canonical_expected_state(self) -> str | None:
+        if self.expected_state == "" and all(
+            step.effect in UNGUARDED_EFFECTS for step in self.steps
+        ):
+            return None
+        return self.expected_state
+
     def _body(self) -> dict[str, Any]:
         return {
             "claim": [list(item) for item in self.claim],
             "domain_id": self.domain_id,
             "edition": PLAN_IR_EDITION,
-            "expected_state": self.expected_state,
+            "expected_state": self._canonical_expected_state(),
             "inputs": [pin.to_dict() for pin in self.inputs],
             "limits": self.limits.to_dict(),
             "mode": self.mode,
@@ -324,10 +512,10 @@ class PlanIR:
 
     def validate(self) -> PlanIR:
         _refuse_unless(
-            self.plan_version == PLAN_VERSION,
+            type(self.plan_version) is int and self.plan_version == PLAN_VERSION,
             "plan",
             "version-or-scope",
-            f"plan_version must be {PLAN_VERSION}",
+            f"plan_version must be integer {PLAN_VERSION}",
         )
         _refuse_unless(
             is_identifier(self.domain_id) and is_identifier(self.scope),
@@ -346,6 +534,12 @@ class PlanIR:
             "plan",
             "version-or-scope",
             f"mode must be one of {list(PLAN_MODES)}",
+        )
+        _refuse_unless(
+            self.expected_state is None or isinstance(self.expected_state, str),
+            "plan",
+            "guarded-state",
+            "expected_state must be a string or null",
         )
         self.limits.validate()
         _refuse_unless(len(self.steps) >= 1, "plan", "node-budget", "plan has no steps")
@@ -393,7 +587,13 @@ class PlanIR:
                 "mode-evidence",
                 f"mode {self.mode!r} requires pinned mode evidence",
             )
-            assert self.mode_evidence is not None
+        if self.mode_evidence is not None:
+            _refuse_unless(
+                isinstance(self.mode_evidence, ObservationPin),
+                "plan",
+                "mode-evidence",
+                "mode_evidence must be an ObservationPin",
+            )
             self.mode_evidence.validate()
 
         seen: set[str] = set()
@@ -421,7 +621,10 @@ class PlanIR:
                 f"yield_after must be one of {list(YIELD_AFTER)}",
             )
             _refuse_unless(
-                not (self.mode == "batch" and step.yield_after != "none"),
+                not (
+                    self.mode == "batch"
+                    and (step.yield_after != "none" or step.effect == "yield")
+                ),
                 step.id,
                 "batch-yield",
                 "a batch plan cannot yield for a decision",
@@ -435,7 +638,7 @@ class PlanIR:
                 )
             if step.effect not in UNGUARDED_EFFECTS:
                 _refuse_unless(
-                    bool(self.expected_state),
+                    isinstance(self.expected_state, str) and bool(self.expected_state.strip()),
                     step.id,
                     "guarded-state",
                     f"effect {step.effect!r} requires expected_state",
@@ -447,7 +650,7 @@ class PlanIR:
             _refuse_unless(name in seen, "plan", "unknown-input", f"return {name!r} is not a step")
         if self.replay_key is not None:
             _refuse_unless(
-                self.replay_key == self.derived_replay_key(),
+                isinstance(self.replay_key, str) and self.replay_key == self.derived_replay_key(),
                 "plan",
                 "replay-key",
                 "supplied replay_key differs from the canonical derivation",
@@ -457,30 +660,120 @@ class PlanIR:
     @classmethod
     def from_dict(cls, doc: Mapping[str, Any]) -> PlanIR:
         try:
-            edition = doc.get("edition", PLAN_IR_EDITION)
+            obj = _require_mapping_keys(
+                doc,
+                step="plan",
+                code="version-or-scope",
+                allowed=_PLAN_KEYS,
+                required=frozenset({"domain_id", "scope", "registration_ref", "steps", "limits"}),
+                label="plan",
+            )
+            edition = obj.get("edition", PLAN_IR_EDITION)
             if edition != PLAN_IR_EDITION:
                 raise PlanRefused(
                     "plan", "adapter-edition", f"unsupported plan edition {edition!r}"
                 )
-            evidence = doc.get("mode_evidence")
+            domain_id = _require_str(
+                obj["domain_id"], step="plan", code="version-or-scope", label="domain_id"
+            )
+            scope = _require_str(
+                obj["scope"], step="plan", code="version-or-scope", label="scope"
+            )
+            registration_ref = _require_str(
+                obj["registration_ref"],
+                step="plan",
+                code="version-or-scope",
+                label="registration_ref",
+            )
+            raw_steps = obj["steps"]
+            _refuse_unless(
+                isinstance(raw_steps, list | tuple),
+                "plan",
+                "node-budget",
+                "steps must be a list",
+            )
+            assert isinstance(raw_steps, list | tuple)
+            steps = tuple(PlanStepIR.from_dict(item) for item in raw_steps)
+            limits = PlanLimits.from_dict(obj["limits"])
+            raw_inputs = obj.get("inputs", ())
+            _refuse_unless(
+                isinstance(raw_inputs, list | tuple),
+                "plan",
+                "unknown-input",
+                "inputs must be a list",
+            )
+            assert isinstance(raw_inputs, list | tuple)
+            inputs = tuple(ObservationPin.from_dict(item) for item in raw_inputs)
+            raw_claim = obj.get("claim", ())
+            _refuse_unless(
+                isinstance(raw_claim, list | tuple),
+                "plan",
+                "duplicate-claim",
+                "claim must be a list of [resource_class, slot] pairs",
+            )
+            assert isinstance(raw_claim, list | tuple)
+            claims: list[tuple[str, str]] = []
+            for pair in raw_claim:
+                _refuse_unless(
+                    isinstance(pair, list | tuple)
+                    and len(pair) == 2
+                    and isinstance(pair[0], str)
+                    and isinstance(pair[1], str),
+                    "plan",
+                    "duplicate-claim",
+                    "claims must be 2-string [resource_class, slot] arrays",
+                )
+                assert isinstance(pair, list | tuple)
+                claims.append((pair[0], pair[1]))
+            raw_returns = obj.get("returns", ())
+            _refuse_unless(
+                isinstance(raw_returns, list | tuple),
+                "plan",
+                "unknown-input",
+                "returns must be a list of strings",
+            )
+            assert isinstance(raw_returns, list | tuple)
+            returns = tuple(
+                _require_str(item, step="plan", code="unknown-input", label="returns[]")
+                for item in raw_returns
+            )
+            mode = _require_str(
+                obj.get("mode", "single"), step="plan", code="version-or-scope", label="mode"
+            )
+            expected_state = obj.get("expected_state")
+            _refuse_unless(
+                expected_state is None or isinstance(expected_state, str),
+                "plan",
+                "guarded-state",
+                "expected_state must be a string or null",
+            )
+            evidence = obj.get("mode_evidence")
+            mode_evidence = None if evidence is None else ObservationPin.from_dict(evidence)
+            replay_key = obj.get("replay_key")
+            _refuse_unless(
+                replay_key is None or isinstance(replay_key, str),
+                "plan",
+                "replay-key",
+                "replay_key must be a string or null",
+            )
             return cls(
-                domain_id=str(doc["domain_id"]),
-                scope=str(doc["scope"]),
-                registration_ref=str(doc["registration_ref"]),
-                steps=tuple(PlanStepIR.from_dict(item) for item in doc["steps"]),
-                limits=PlanLimits.from_dict(doc["limits"]),
-                inputs=tuple(ObservationPin.from_dict(item) for item in doc.get("inputs", ())),
-                claim=tuple((str(a), str(b)) for a, b in doc.get("claim", ())),
-                returns=tuple(str(item) for item in doc.get("returns", ())),
-                mode=str(doc.get("mode", "single")),
-                expected_state=doc.get("expected_state"),
-                mode_evidence=None if evidence is None else ObservationPin.from_dict(evidence),
-                plan_version=doc.get("plan_version", PLAN_VERSION),
-                replay_key=doc.get("replay_key"),
+                domain_id=domain_id,
+                scope=scope,
+                registration_ref=registration_ref,
+                steps=steps,
+                limits=limits,
+                inputs=inputs,
+                claim=tuple(claims),
+                returns=returns,
+                mode=mode,
+                expected_state=expected_state,
+                mode_evidence=mode_evidence,
+                plan_version=obj.get("plan_version", PLAN_VERSION),
+                replay_key=replay_key,
             )
         except PlanRefused:
             raise
-        except (KeyError, TypeError, ValueError) as exc:
+        except (AttributeError, KeyError, RecursionError, TypeError, ValueError) as exc:
             raise PlanRefused(
                 "plan", "version-or-scope", f"malformed plan document ({exc})"
             ) from exc
@@ -496,8 +789,24 @@ class CompiledEnvelope:
     replay_key: str
     wire: bytes
     explanation: Mapping[str, Any] = field(default_factory=dict)
+    step_ids: tuple[str, ...] | None = None
 
-    def effect_key(self, step_id: str) -> str:
+    def __post_init__(self) -> None:
+        if isinstance(self.explanation, Mapping):
+            object.__setattr__(self, "explanation", _freeze_value(self.explanation))
+
+    def effect_key(self, step_id: str, *, ir: PlanIR | None = None) -> str:
+        allowed: frozenset[str] | None = None
+        if ir is not None:
+            allowed = frozenset(step.id for step in ir.steps)
+        elif self.step_ids is not None:
+            allowed = frozenset(self.step_ids)
+        if allowed is not None and step_id not in allowed:
+            raise PlanRefused(
+                "plan",
+                "unknown-input",
+                f"step_id {step_id!r} is not declared in plan steps",
+            )
         return sha256_bytes(canonical_json_bytes([self.replay_key, step_id]))
 
     def explain(self) -> dict[str, Any]:
@@ -507,11 +816,38 @@ class CompiledEnvelope:
             for key in ("bounds", "effect", "return", "steps", "yield")
         }
 
-    def validate(self, ir: PlanIR) -> CompiledEnvelope:
+    def validate(
+        self,
+        ir: PlanIR,
+        *,
+        backend_id: str | None = None,
+        backend_manifest_digest: str | None = None,
+    ) -> CompiledEnvelope:
         if self.plan_digest != ir.plan_digest() or self.replay_key != ir.derived_replay_key():
             raise PlanRefused("plan", "replay-key", "envelope is not bound to this plan")
-        if not _SHA256_RE.match(self.backend_manifest_digest):
+        if not isinstance(self.backend_id, str) or not _BACKEND_ID_RE.match(self.backend_id):
+            raise PlanRefused("plan", "adapter-edition", "envelope backend_id is invalid")
+        if backend_id is not None and self.backend_id != backend_id:
+            raise PlanRefused(
+                "plan",
+                "adapter-edition",
+                f"envelope backend_id {self.backend_id!r} does not match selected {backend_id!r}",
+            )
+        if not isinstance(self.backend_manifest_digest, str) or not _SHA256_RE.match(
+            self.backend_manifest_digest
+        ):
             raise PlanRefused("plan", "adapter-edition", "backend manifest digest must be a sha256")
+        if (
+            backend_manifest_digest is not None
+            and self.backend_manifest_digest != backend_manifest_digest
+        ):
+            raise PlanRefused(
+                "plan",
+                "adapter-edition",
+                "envelope backend_manifest_digest does not match selected backend",
+            )
+        if self.step_ids is not None and set(self.step_ids) != {step.id for step in ir.steps}:
+            raise PlanRefused("plan", "unknown-input", "envelope step_ids do not match plan steps")
         if not isinstance(self.wire, bytes) or not self.wire:
             raise PlanRefused("plan", "adapter-edition", "envelope wire bytes are empty")
         return self
@@ -530,10 +866,16 @@ class PlanProposal:
 
     def validate(self) -> PlanProposal:
         if self.contract != PLAN_PROPOSAL_CONTRACT:
-            raise DomainSdkError(f"proposal contract must be {PLAN_PROPOSAL_CONTRACT!r}")
+            raise PlanRefused(
+                "plan", "version-or-scope", f"proposal contract must be {PLAN_PROPOSAL_CONTRACT!r}"
+            )
         parse_compiler_ref(self.compiler)
-        if not _SHA256_RE.match(self.observation_digest):
-            raise DomainSdkError("proposal observation_digest must be a lowercase sha256")
+        if not isinstance(self.observation_digest, str) or not _SHA256_RE.match(
+            self.observation_digest
+        ):
+            raise PlanRefused(
+                "plan", "unknown-input", "proposal observation_digest must be a lowercase sha256"
+            )
         self.plan.validate()
         if self.plan.domain_id != self.domain_id:
             raise PlanRefused(

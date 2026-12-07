@@ -102,7 +102,7 @@ def _valid_cue() -> dict[str, object]:
         "authoritative_entry_sources": [{"ref": "products/entry.md", "sha256": "a" * 64}],
         "attention_recipe": "read-entry",
         "composition_mode_hint": "mode_1_single_agent_composed_orientation",
-        "required_before_commit": True,
+        "required_before_commit": "node-orientation-receipt/1",
     }
 
 

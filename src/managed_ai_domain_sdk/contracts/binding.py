@@ -76,6 +76,59 @@ def parse_entry(entry: object) -> tuple[str, str]:
     return path, match.group("symbol")
 
 
+_CAP_ENTRY_RE = re.compile(
+    r"^(?P<target>[A-Za-z0-9_][A-Za-z0-9_./-]*):(?P<symbol>[A-Za-z_][A-Za-z0-9_]*)\Z"
+)
+
+
+def _validate_capabilities(
+    value: object, label: str, errors: list[str], summary: dict[str, Any]
+) -> None:
+    if isinstance(value, str):
+        if not safe_relative_path(value):
+            errors.append(f"{label}.capabilities path {value!r} must be a safe relative path")
+        else:
+            summary["capabilities_path"] = value
+        return
+    if isinstance(value, Mapping):
+        return
+    if not isinstance(value, list):
+        errors.append(f"{label}.capabilities must be a list, object or schema path")
+        return
+    cap_files: list[str] = []
+    cap_entries: list[str] = []
+    for idx, item in enumerate(value):
+        if isinstance(item, str):
+            if not item.strip():
+                errors.append(f"{label}.capabilities[{idx}] must be a non-empty string")
+            continue
+        if not isinstance(item, Mapping):
+            errors.append(f"{label}.capabilities[{idx}] must be an object or string")
+            continue
+        impl = item.get("implementation")
+        if impl is not None:
+            if not safe_relative_path(impl):
+                errors.append(
+                    f"{label}.capabilities[{idx}].implementation {impl!r} "
+                    "must be a safe relative path"
+                )
+            else:
+                cap_files.append(str(impl))
+        entry = item.get("entry")
+        if entry is not None:
+            if not isinstance(entry, str) or _CAP_ENTRY_RE.match(entry) is None:
+                errors.append(
+                    f"{label}.capabilities[{idx}].entry {entry!r} "
+                    "must be '<module-or-path>:<symbol>'"
+                )
+            else:
+                cap_entries.append(entry)
+    if cap_files:
+        summary["capability_files"] = cap_files
+    if cap_entries:
+        summary["capability_entries"] = cap_entries
+
+
 def _string_list(value: object, label: str, errors: list[str], *, paths: bool = False) -> list[str]:
     if not isinstance(value, list) or not value:
         errors.append(f"{label} must be a non-empty list")
@@ -146,13 +199,13 @@ def _port_errors(name: str, port: object) -> tuple[list[str], dict[str, Any]]:
             summary.update(compiler_backend=backend_id, compiler_edition=edition)
         except DomainSdkError as exc:
             errors.append(f"{label}: {exc}")
-    if "capabilities" in port and not isinstance(port["capabilities"], list | Mapping | str):
-        errors.append(f"{label}.capabilities must be a list, object or schema path")
+    if "capabilities" in port:
+        _validate_capabilities(port["capabilities"], label, errors, summary)
     for field_name in _PORT_LIST_FIELDS[name]:
         if field_name in port:
             as_paths = field_name in ("sources", "schemas")
             values = _string_list(port[field_name], f"{label}.{field_name}", errors, paths=as_paths)
-            if as_paths:
+            if as_paths or field_name == "targets":
                 summary[field_name] = values
     return errors, summary
 

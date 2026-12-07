@@ -133,7 +133,7 @@ class QualifiedLocalResolution:
         r = self.record
         try:
             live = self.resolve(r.receiver_receipt_ref, r.expected_basis)
-        except (DomainSdkError, PermissionError, LookupError):
+        except (DomainSdkError, PermissionError, LookupError, OSError):
             return False
         return (isinstance(live, VerifiedLocalResolution) and live == r
                 and r.actual_basis == r.expected_basis
@@ -170,9 +170,15 @@ class OpenUnknown:
 
     def validate(self) -> None:
         require(bool(self.unknown_id.strip()), "unknown_id must be non-empty")
-        _coerce_enum(self.kind, UnknownKind, "kind")
-        _coerce_enum(self.resolvability, Resolvability, "resolvability")
-        _coerce_enum(self.status, UnknownStatus, "status")
+        kind = _coerce_enum(self.kind, UnknownKind, "kind")
+        resolvability = _coerce_enum(self.resolvability, Resolvability, "resolvability")
+        status = _coerce_enum(self.status, UnknownStatus, "status")
+        if kind is not self.kind:
+            object.__setattr__(self, "kind", kind)
+        if resolvability is not self.resolvability:
+            object.__setattr__(self, "resolvability", resolvability)
+        if status is not self.status:
+            object.__setattr__(self, "status", status)
         require(bool(self.question.strip()), "question must be non-empty")
         require(bool(self.domain.strip()), "domain must be non-empty")
         require(self.hop_index >= 0, f"hop_index must be >= 0, got {self.hop_index}")
@@ -197,13 +203,14 @@ class OpenUnknown:
                 "bounded_uncertainty",
             )
         if self.max_tier_cap is not None:
-            _coerce_enum(self.max_tier_cap, EpistemicTier, "max_tier_cap")
+            cap = _coerce_enum(self.max_tier_cap, EpistemicTier, "max_tier_cap")
+            if cap is not self.max_tier_cap:
+                object.__setattr__(self, "max_tier_cap", cap)
 
-    def effective_tier_cap(self) -> EpistemicTier | None:
-        """Maximum epistemic tier permitted by this individual unknown."""
+    def _effective_tier_cap(self, *, is_qualified: bool) -> EpistemicTier | None:
         if self.status in _FLIPPING_STATUSES or self.flips_candidate:
             return None
-        if self.status == UnknownStatus.resolved_confirmed and self.qualified():
+        if self.status == UnknownStatus.resolved_confirmed and is_qualified:
             return EpistemicTier.E1
         if self.resolvability == Resolvability.resolvable_in_repo:
             return None
@@ -214,11 +221,14 @@ class OpenUnknown:
         )
         if self.max_tier_cap is None:
             return default_cap
-        return _strictest_tier(self.max_tier_cap, EpistemicTier.E2)
+        return _strictest_tier(default_cap, self.max_tier_cap)
 
-    def to_bounded_uncertainty_attachment(self) -> dict[str, Any]:
-        """Serialize as an explicit `BOUNDED_UNCERTAINTY` attachment for E2/E3 promotion."""
-        tier_cap = self.effective_tier_cap()
+    def effective_tier_cap(self) -> EpistemicTier | None:
+        """Maximum epistemic tier permitted by this individual unknown."""
+        return self._effective_tier_cap(is_qualified=self.qualified())
+
+    def _to_bounded_uncertainty_attachment(self, *, is_qualified: bool) -> dict[str, Any]:
+        tier_cap = self._effective_tier_cap(is_qualified=is_qualified)
         require(
             tier_cap is not None and tier_cap != EpistemicTier.E1,
             f"unknown {self.unknown_id!r} is not eligible for BOUNDED_UNCERTAINTY attachment",
@@ -240,9 +250,12 @@ class OpenUnknown:
             "unknown_id": self.unknown_id,
         }
 
-    def to_dict(self) -> dict[str, Any]:
-        cap = (EpistemicTier.E1 if self.status == UnknownStatus.resolved_confirmed
-               else self.effective_tier_cap())
+    def to_bounded_uncertainty_attachment(self) -> dict[str, Any]:
+        """Serialize as an explicit `BOUNDED_UNCERTAINTY` attachment for E2/E3 promotion."""
+        return self._to_bounded_uncertainty_attachment(is_qualified=self.qualified())
+
+    def _to_dict(self, *, is_qualified: bool) -> dict[str, Any]:
+        cap = self._effective_tier_cap(is_qualified=is_qualified)
         return {
             "anchor": self.anchor,
             "bounded_uncertainty_note": self.bounded_uncertainty_note,
@@ -262,6 +275,9 @@ class OpenUnknown:
             "status": self.status.value,
             "unknown_id": self.unknown_id,
         }
+
+    def to_dict(self) -> dict[str, Any]:
+        return self._to_dict(is_qualified=self.qualified())
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> OpenUnknown:
@@ -422,32 +438,50 @@ class AmbiguityFrontier:
         self._unknowns[unknown_id] = updated
         return updated
 
-    def open_blockers(self) -> tuple[OpenUnknown, ...]:
-        """Open `resolvable_in_repo` unknowns that strictly block promotion."""
+    def _snapshot_qualifications(self) -> dict[str, bool]:
+        return {uid: u.qualified() for uid, u in self._unknowns.items()}
+
+    def _open_blockers(self, qual: Mapping[str, bool]) -> tuple[OpenUnknown, ...]:
         return tuple(
             u
             for u in self._unknowns.values()
-            if (u.status in _OPEN_LIKE_STATUSES or not u.qualified())
+            if (u.status in _OPEN_LIKE_STATUSES or not qual[u.unknown_id])
             and u.resolvability == Resolvability.resolvable_in_repo
         )
 
-    def probe_unknowns(self) -> tuple[OpenUnknown, ...]:
-        """Open or downgraded `resolvable_by_probe_or_test` unknowns."""
+    def _probe_unknowns(self, qual: Mapping[str, bool]) -> tuple[OpenUnknown, ...]:
         return tuple(
             u
             for u in self._unknowns.values()
-            if (u.status in _OPEN_LIKE_STATUSES or (u.status == UnknownStatus.resolved_confirmed and not u.qualified()))
+            if (
+                u.status in _OPEN_LIKE_STATUSES
+                or (u.status == UnknownStatus.resolved_confirmed and not qual[u.unknown_id])
+            )
             and u.resolvability == Resolvability.resolvable_by_probe_or_test
         )
 
-    def irreducible_unknowns(self) -> tuple[OpenUnknown, ...]:
-        """Open or explicitly attached `irreducible_static_boundary` unknowns."""
+    def _irreducible_unknowns(self, qual: Mapping[str, bool]) -> tuple[OpenUnknown, ...]:
         return tuple(
             u
             for u in self._unknowns.values()
-            if (u.status in _OPEN_LIKE_STATUSES or (u.status == UnknownStatus.resolved_confirmed and not u.qualified()))
+            if (
+                u.status in _OPEN_LIKE_STATUSES
+                or (u.status == UnknownStatus.resolved_confirmed and not qual[u.unknown_id])
+            )
             and u.resolvability == Resolvability.irreducible_static_boundary
         )
+
+    def open_blockers(self) -> tuple[OpenUnknown, ...]:
+        """Open `resolvable_in_repo` unknowns that strictly block promotion."""
+        return self._open_blockers(self._snapshot_qualifications())
+
+    def probe_unknowns(self) -> tuple[OpenUnknown, ...]:
+        """Open or downgraded `resolvable_by_probe_or_test` unknowns."""
+        return self._probe_unknowns(self._snapshot_qualifications())
+
+    def irreducible_unknowns(self) -> tuple[OpenUnknown, ...]:
+        """Open or explicitly attached `irreducible_static_boundary` unknowns."""
+        return self._irreducible_unknowns(self._snapshot_qualifications())
 
     def flipping_unknowns(self) -> tuple[OpenUnknown, ...]:
         """Resolved unknowns that refuted or reframed the candidate finding."""
@@ -493,28 +527,48 @@ class AmbiguityFrontier:
             "min_flip_hop": min(hops),
         }
 
-    def max_allowed_epistemic_tier(self) -> EpistemicTier | None:
-        """Maximum epistemic tier permitted by the current frontier (`None` when blocked)."""
-        if self.flipping_unknowns() or self.open_blockers():
+    def _max_allowed_epistemic_tier(
+        self,
+        qual: Mapping[str, bool],
+        flips: tuple[OpenUnknown, ...],
+        blockers: tuple[OpenUnknown, ...],
+        probes: tuple[OpenUnknown, ...],
+        irreducibles: tuple[OpenUnknown, ...],
+    ) -> EpistemicTier | None:
+        if flips or blockers:
             return None
         cap = EpistemicTier.E1
-        for u in (*self.probe_unknowns(), *self.irreducible_unknowns()):
-            u_cap = u.effective_tier_cap()
+        for u in (*probes, *irreducibles):
+            u_cap = u._effective_tier_cap(is_qualified=qual[u.unknown_id])
             if u_cap is None:
                 return None
             cap = _strictest_tier(cap, u_cap)
         return cap
+
+    def max_allowed_epistemic_tier(self) -> EpistemicTier | None:
+        """Maximum epistemic tier permitted by the current frontier (`None` when blocked)."""
+        qual = self._snapshot_qualifications()
+        return self._max_allowed_epistemic_tier(
+            qual,
+            self.flipping_unknowns(),
+            self._open_blockers(qual),
+            self._probe_unknowns(qual),
+            self._irreducible_unknowns(qual),
+        )
 
     def observe_frontier(
         self, *, requested_tier: EpistemicTier | str = EpistemicTier.E1
     ) -> dict[str, Any]:
         """Emit a non-gating observational summary of the current ambiguity frontier."""
         req_tier = _coerce_enum(requested_tier, EpistemicTier, "requested_tier")
-        local_unresolved = self.open_blockers()
-        probes = self.probe_unknowns()
-        irreducibles = self.irreducible_unknowns()
+        qual = self._snapshot_qualifications()
+        local_unresolved = self._open_blockers(qual)
+        probes = self._probe_unknowns(qual)
+        irreducibles = self._irreducible_unknowns(qual)
         flips = self.flipping_unknowns()
-        max_tier = self.max_allowed_epistemic_tier()
+        max_tier = self._max_allowed_epistemic_tier(
+            qual, flips, local_unresolved, probes, irreducibles
+        )
 
         if flips:
             frontier_state = "refuted_or_reframed"
@@ -524,6 +578,10 @@ class AmbiguityFrontier:
             effective_tier = None
         elif probes or irreducibles:
             frontier_state = "bounded_uncertainty"
+            require(
+                max_tier is not None,
+                "bounded_uncertainty frontier must resolve to a non-null tier cap",
+            )
             assert max_tier is not None
             effective_tier = _strictest_tier(req_tier, max_tier)
         else:
@@ -531,9 +589,10 @@ class AmbiguityFrontier:
             effective_tier = req_tier
 
         attachments = [
-            u.to_bounded_uncertainty_attachment() for u in (*irreducibles, *probes)
+            u._to_bounded_uncertainty_attachment(is_qualified=qual[u.unknown_id])
+            for u in (*irreducibles, *probes)
         ]
-        counts = self._counts_dict(local_unresolved, probes, irreducibles)
+        counts = self._counts_dict(local_unresolved, probes, irreducibles, qual)
         return seal_document(
             {
                 "bounded_uncertainty_attachments": attachments,
@@ -543,15 +602,21 @@ class AmbiguityFrontier:
                 "e1_supported": frontier_state == "clear",
                 "effective_tier": effective_tier.value if effective_tier is not None else None,
                 "frontier_state": frontier_state,
-                "irreducible_unknowns": [u.to_dict() for u in irreducibles],
+                "irreducible_unknowns": [
+                    u._to_dict(is_qualified=qual[u.unknown_id]) for u in irreducibles
+                ],
                 "max_supported_epistemic_tier": max_tier.value if max_tier is not None else None,
-                "open_local_unknowns": [u.to_dict() for u in local_unresolved],
+                "open_local_unknowns": [
+                    u._to_dict(is_qualified=qual[u.unknown_id]) for u in local_unresolved
+                ],
                 "premature_stop_hop": self.premature_stop_hop(),
-                "probe_unknowns": [u.to_dict() for u in probes],
+                "probe_unknowns": [u._to_dict(is_qualified=qual[u.unknown_id]) for u in probes],
                 "requested_tier": req_tier.value,
                 "requires_repro_or_downgrade": bool(probes),
                 "schema": OPEN_UNKNOWN_SCHEMA,
-                "unknowns": [u.to_dict() for u in self._unknowns.values()],
+                "unknowns": [
+                    u._to_dict(is_qualified=qual[u.unknown_id]) for u in self._unknowns.values()
+                ],
             }
         )
 
@@ -560,22 +625,39 @@ class AmbiguityFrontier:
         blockers: tuple[OpenUnknown, ...],
         probes: tuple[OpenUnknown, ...],
         irreducibles: tuple[OpenUnknown, ...],
+        qual: Mapping[str, bool],
     ) -> dict[str, int]:
         vals = self._unknowns.values()
+        open_ids = {u.unknown_id for u in (*blockers, *probes, *irreducibles)}
+        resolved_unqualified = sum(
+            1
+            for u in vals
+            if u.status in _RESOLVED_STATUSES and u.unknown_id in open_ids
+        )
+        open_in_repo = sum(1 for u in blockers if u.status in _OPEN_LIKE_STATUSES)
+        open_probes = sum(1 for u in probes if u.status in _OPEN_LIKE_STATUSES)
+        open_irred = sum(1 for u in irreducibles if u.status in _OPEN_LIKE_STATUSES)
         return {
-            "open_irreducible_static_boundary": len(irreducibles),
-            "open_resolvable_by_probe_or_test": len(probes),
-            "open_resolvable_in_repo": len(blockers),
-            "open_total": len(blockers) + len(probes) + len(irreducibles),
+            "open_irreducible_static_boundary": open_irred,
+            "open_resolvable_by_probe_or_test": open_probes,
+            "open_resolvable_in_repo": open_in_repo,
+            "open_total": open_in_repo + open_probes + open_irred,
             "resolved_confirmed": sum(
-                1 for u in vals if u.status == UnknownStatus.resolved_confirmed
+                1
+                for u in vals
+                if u.status == UnknownStatus.resolved_confirmed and qual[u.unknown_id]
             ),
             "resolved_reframed": sum(
-                1 for u in vals if u.status == UnknownStatus.resolved_reframed
+                1
+                for u in vals
+                if u.status == UnknownStatus.resolved_reframed and u.unknown_id not in open_ids
             ),
             "resolved_refuted": sum(
-                1 for u in vals if u.status == UnknownStatus.resolved_refuted
+                1
+                for u in vals
+                if u.status == UnknownStatus.resolved_refuted and u.unknown_id not in open_ids
             ),
+            "resolved_unqualified": resolved_unqualified,
             "total": len(self._unknowns),
         }
 
@@ -621,7 +703,7 @@ def apply_qualified_return(frontier: AmbiguityFrontier, unknown_id: str, *,
         require(current.status == r.status and current.resolution_evidence == r.excerpt,
                 "rehydration must match historical resolution")
     updated = replace(current, status=r.status, resolution_evidence=r.excerpt,
-                      flips_candidate=r.status in _FLIPPING_STATUSES,
+                      flips_candidate=current.flips_candidate or (r.status in _FLIPPING_STATUSES),
                       _qualification=acceptance)
     require(acceptance.matches(updated), "receiver did not qualify this resolution")
     updated.validate()
@@ -676,15 +758,16 @@ class AmbiguityExtractorRegistry:
             isinstance(extractor, AmbiguityExtractor),
             f"extractor for {norm!r} must implement AmbiguityExtractor.extract(...)",
         )
-        if not overwrite:
-            require(
-                norm not in self.registered_keys(), f"extractor already registered for {norm!r}"
-            )
-        self._registry.register(self._descriptor(norm), extractor, overwrite=True)
+        self._registry.register(self._descriptor(norm), extractor, overwrite=overwrite)
 
     def get(self, key: str) -> AmbiguityExtractor:
         norm = key.strip().lower()
-        entry = self._registry.find(norm, contracts.registration.AMBIGUITY_EXTRACTOR)
+        entry = self._registry.find(
+            norm,
+            contracts.registration.AMBIGUITY_EXTRACTOR,
+            protocol=OPEN_UNKNOWN_SCHEMA,
+            edition="1",
+        )
         if entry is None:
             raise DomainSdkError(
                 f"no ambiguity extractor registered for {norm!r}; "
@@ -694,7 +777,16 @@ class AmbiguityExtractorRegistry:
         return extractor
 
     def registered_keys(self) -> tuple[str, ...]:
-        return self._registry.provider_ids(contracts.registration.AMBIGUITY_EXTRACTOR)
+        return tuple(
+            sorted(
+                {
+                    entry.descriptor.provider_id
+                    for entry in self._registry.entries(contracts.registration.AMBIGUITY_EXTRACTOR)
+                    if entry.descriptor.protocol == OPEN_UNKNOWN_SCHEMA
+                    and entry.descriptor.edition == "1"
+                }
+            )
+        )
 
     def extract_to_frontier(
         self,

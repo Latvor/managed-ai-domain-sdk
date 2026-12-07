@@ -6,10 +6,12 @@ It cannot start work, change a budget, override a stop or commit terminal state;
 belong to the coordinating platform. `narrow_admission` states the ordering every
 receiver applies:
 
-1. Incomplete or unknown control input holds new effects.
-2. The run's own stop, then an inherited hold or stop, take precedence over dispatch.
-3. Budget, retry bound and deadline come from the control input, never the proposal.
-4. A terminal proposal is only proposed; the receiver settles it.
+1. The run's own stop takes precedence first (`stop` with reason `own-stop`).
+2. Incomplete or unknown control input holds new effects (`hold` with `observation-incomplete`).
+3. An inherited hold or stop holds dispatch (`hold` with `inherited-hold` / `inherited-stop`).
+4. Budget, retry bound (`max_retries` when provided on `ControlInput`, narrowed by the proposal),
+   and deadline come from the control input, never widened by the proposal.
+5. A terminal proposal is only proposed; the receiver settles it.
 """
 
 from __future__ import annotations
@@ -68,6 +70,7 @@ class ControlInput:
     own_stop: bool = False
     deadline_ms: int | None = None
     escape_request: EscapeRequest | None = None
+    max_retries: int | None = None
     contract: str = CONTROL_INPUT_CONTRACT
 
     def validate(self) -> ControlInput:
@@ -78,6 +81,10 @@ class ControlInput:
         require(bool(self.allocation_class.strip()), "allocation_class is required")
         require(type(self.remaining_budget) is int, "remaining_budget must be an integer")
         require(type(self.retry_count) is int and self.retry_count >= 0, "retry_count must be >= 0")
+        require(
+            self.max_retries is None or (type(self.max_retries) is int and self.max_retries >= 0),
+            "max_retries must be a non-negative integer when provided",
+        )
         require(
             self.inherited in INHERITED_CONTROL,
             f"inherited must be one of {list(INHERITED_CONTROL)}",
@@ -231,10 +238,18 @@ def narrow_admission(
         )
     if control.remaining_budget <= 0:
         return hold("budget-exhausted")
-    if control.deadline_ms is not None and now_ms is not None and now_ms >= control.deadline_ms:
-        return hold("deadline-passed")
+    if control.deadline_ms is not None:
+        if now_ms is None:
+            return hold("deadline-clock-missing")
+        if now_ms >= control.deadline_ms:
+            return hold("deadline-passed")
     if isinstance(proposal, Retryable):
-        if control.retry_count >= proposal.bound:
+        effective_bound = (
+            min(control.max_retries, proposal.bound)
+            if control.max_retries is not None
+            else proposal.bound
+        )
+        if control.retry_count >= effective_bound:
             return hold("retry-bound-exhausted")
         return TransitionDecision("retry", proposal.reason, escape_request=escape)
     return TransitionDecision(

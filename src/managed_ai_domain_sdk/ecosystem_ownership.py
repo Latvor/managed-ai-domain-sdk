@@ -24,7 +24,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Protocol, runtime_checkable
 
 from . import contracts, ports
@@ -108,9 +108,14 @@ _SCOPE_BOUNDARY_KEYS: frozenset[str] = frozenset(
 )
 
 
-def _norm_str_tuple(values: Sequence[str] | None, *, label: str) -> tuple[str, ...]:
+def _norm_str_tuple(values: object, *, label: str) -> tuple[str, ...]:
     if values is None:
         return ()
+    require(
+        isinstance(values, list | tuple),
+        f"{label} must be a list of non-empty strings",
+    )
+    assert isinstance(values, list | tuple)
     out: list[str] = []
     for item in values:
         require(isinstance(item, str) and bool(item.strip()), f"{label} entries must be non-empty")
@@ -155,15 +160,24 @@ class ScopeBoundarySpec:
         }
 
     @classmethod
-    def from_mapping(cls, raw: Mapping[str, Any]) -> ScopeBoundarySpec:
+    def from_mapping(
+        cls, raw: Mapping[str, Any], *, default_role: str | None = None
+    ) -> ScopeBoundarySpec:
+        require(isinstance(raw, Mapping), "scope_boundary must be a JSON object")
         unknown = set(raw.keys()) - _SCOPE_BOUNDARY_KEYS
         require(not unknown, f"unknown scope_boundary keys: {sorted(unknown)}")
-        role_raw = raw.get("role")
+        role_raw = raw.get("role", default_role)
         require(
             isinstance(role_raw, str) and role_raw in OWNERSHIP_ROLES,
             f"scope_boundary.role must be one of {sorted(OWNERSHIP_ROLES)}",
         )
         assert isinstance(role_raw, str)
+        if default_role is not None:
+            require(
+                role_raw == default_role,
+                f"ownership role ({default_role!r}) disagrees with "
+                f"scope_boundary.role ({role_raw!r})",
+            )
         domain_raw = raw.get("domain_id")
         if domain_raw is not None:
             require(isinstance(domain_raw, str) and bool(domain_raw.strip()), "invalid domain_id")
@@ -204,10 +218,59 @@ class RepoOwnershipDescriptor:
     module_paths: tuple[str, ...] = ()
 
     def validate(self) -> None:
-        require(bool(self.repo_id.strip()), "repo_id must be non-empty")
+        require(
+            isinstance(self.repo_id, str) and bool(self.repo_id.strip()),
+            "repo_id must be non-empty",
+        )
+        require(type(self.registered) is bool, "registered must be a boolean")
         require(isinstance(self.role, OwnershipRole), f"invalid role: {self.role!r}")
         if self.scope_boundary is not None:
             self.scope_boundary.validate()
+            require(
+                self.scope_boundary.role == self.role,
+                f"repo {self.repo_id!r} role ({self.role.value!r}) disagrees with "
+                f"scope_boundary.role ({self.scope_boundary.role.value!r})",
+            )
+        for label, seq in (
+            ("runtime_stacks", self.runtime_stacks),
+            ("provenance_sources", self.provenance_sources),
+            ("cli_binaries", self.cli_binaries),
+            ("hardcoded_vertical_modalities", self.hardcoded_vertical_modalities),
+            ("module_paths", self.module_paths),
+        ):
+            require(isinstance(seq, tuple), f"{label} must be a tuple of strings")
+            for item in seq:
+                require(
+                    isinstance(item, str) and bool(item.strip()),
+                    f"{label} entries must be non-empty strings",
+                )
+        for k, v in self.package_pins.items():
+            require(
+                isinstance(k, str) and bool(k.strip()) and isinstance(v, str) and bool(v.strip()),
+                "package_pins keys and values must be non-empty strings",
+            )
+        for k, vals in self.defined_schemas.items():
+            require(
+                isinstance(k, str) and bool(k.strip()),
+                "defined_schemas keys must be non-empty strings",
+            )
+            require(
+                isinstance(vals, tuple),
+                f"defined_schemas[{k!r}] must be a tuple of strings",
+            )
+            for item in vals:
+                require(
+                    isinstance(item, str) and bool(item.strip()),
+                    f"defined_schemas[{k!r}] entries must be non-empty strings",
+                )
+        for k, digest in self.prod_file_hashes.items():
+            require(
+                isinstance(k, str)
+                and bool(k.strip())
+                and isinstance(digest, str)
+                and bool(digest.strip()),
+                "prod_file_hashes paths and digests must be non-empty strings",
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -227,9 +290,13 @@ class RepoOwnershipDescriptor:
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> RepoOwnershipDescriptor:
+        require(isinstance(raw, Mapping), "repo descriptor must be a JSON object")
         repo_id = raw.get("repo_id")
         require(isinstance(repo_id, str) and bool(repo_id.strip()), "repo_id must be non-empty")
         assert isinstance(repo_id, str)
+        registered_raw = raw.get("registered", True)
+        require(type(registered_raw) is bool, "registered must be a boolean")
+        assert type(registered_raw) is bool
         role_raw = raw.get("role", OwnershipRole.vertical_domain.value)
         require(
             isinstance(role_raw, str) and role_raw in OWNERSHIP_ROLES,
@@ -237,30 +304,75 @@ class RepoOwnershipDescriptor:
         )
         assert isinstance(role_raw, str)
         sb_raw = raw.get("scope_boundary")
-        sb = ScopeBoundarySpec.from_mapping(sb_raw) if isinstance(sb_raw, Mapping) else None
-        pins_raw = raw.get("package_pins") or {}
-        require(isinstance(pins_raw, Mapping), "package_pins must be a mapping")
-        schemas_raw = raw.get("defined_schemas") or {}
-        require(isinstance(schemas_raw, Mapping), "defined_schemas must be a mapping")
-        hashes_raw = raw.get("prod_file_hashes") or {}
-        require(isinstance(hashes_raw, Mapping), "prod_file_hashes must be a mapping")
+        if sb_raw is None:
+            sb = None
+        else:
+            require(isinstance(sb_raw, Mapping), "scope_boundary must be a JSON object")
+            assert isinstance(sb_raw, Mapping)
+            sb = ScopeBoundarySpec.from_mapping(sb_raw, default_role=role_raw)
+        pins_raw = raw.get("package_pins")
+        if pins_raw is None:
+            pins_map: dict[str, str] = {}
+        else:
+            require(isinstance(pins_raw, Mapping), "package_pins must be a mapping")
+            assert isinstance(pins_raw, Mapping)
+            pins_map = {}
+            for k, v in pins_raw.items():
+                require(
+                    isinstance(k, str)
+                    and bool(k.strip())
+                    and isinstance(v, str)
+                    and bool(v.strip()),
+                    "package_pins keys and values must be non-empty strings",
+                )
+                pins_map[k.strip()] = v.strip()
+        schemas_raw = raw.get("defined_schemas")
+        if schemas_raw is None:
+            schemas_map: dict[str, tuple[str, ...]] = {}
+        else:
+            require(isinstance(schemas_raw, Mapping), "defined_schemas must be a mapping")
+            assert isinstance(schemas_raw, Mapping)
+            schemas_map = {}
+            for k, v in schemas_raw.items():
+                require(
+                    isinstance(k, str) and bool(k.strip()),
+                    "defined_schemas keys must be non-empty strings",
+                )
+                require(
+                    isinstance(v, list | tuple),
+                    f"defined_schemas[{k!r}] must be a list of strings",
+                )
+                schemas_map[k.strip()] = _norm_str_tuple(v, label=f"defined_schemas[{k!r}]")
+        hashes_raw = raw.get("prod_file_hashes")
+        if hashes_raw is None:
+            hashes_map: dict[str, str] = {}
+        else:
+            require(isinstance(hashes_raw, Mapping), "prod_file_hashes must be a mapping")
+            assert isinstance(hashes_raw, Mapping)
+            hashes_map = {}
+            for k, v in hashes_raw.items():
+                require(
+                    isinstance(k, str)
+                    and bool(k.strip())
+                    and isinstance(v, str)
+                    and bool(v.strip()),
+                    "prod_file_hashes paths and digests must be non-empty strings",
+                )
+                hashes_map[k.strip()] = v.strip()
         stacks_raw = raw.get("runtime_stacks")
         desc = cls(
             repo_id=repo_id.strip(),
-            registered=bool(raw.get("registered", True)),
+            registered=registered_raw,
             role=OwnershipRole(role_raw),
             scope_boundary=sb,
             runtime_stacks=_norm_str_tuple(stacks_raw, label="runtime_stacks"),
-            package_pins={str(k): str(v) for k, v in pins_raw.items()},
+            package_pins=pins_map,
             provenance_sources=_norm_str_tuple(
                 raw.get("provenance_sources"), label="provenance_sources"
             ),
             cli_binaries=_norm_str_tuple(raw.get("cli_binaries"), label="cli_binaries"),
-            defined_schemas={
-                str(k): tuple(str(x) for x in v) if isinstance(v, Sequence) else ()
-                for k, v in schemas_raw.items()
-            },
-            prod_file_hashes={str(k): str(v) for k, v in hashes_raw.items()},
+            defined_schemas=schemas_map,
+            prod_file_hashes=hashes_map,
             hardcoded_vertical_modalities=_norm_str_tuple(
                 raw.get("hardcoded_vertical_modalities"),
                 label="hardcoded_vertical_modalities",
@@ -287,23 +399,83 @@ class TaskTargetRecord:
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> TaskTargetRecord:
-        tid = str(raw.get("task_id") or raw.get("id") or "").strip()
-        require(bool(tid), "task record requires non-empty task_id")
-        ns = str(raw.get("namespace", "default")).strip() or "default"
-        state = str(
-            raw.get("state")
-            or raw.get("effective_state")
-            or raw.get("status")
-            or "open"
-        ).strip()
-        targets = _norm_str_tuple(raw.get("target_repos"), label="target_repos")
+        require(isinstance(raw, Mapping), "task record must be a JSON object")
+        content = raw.get("content")
+        inner: Mapping[str, Any] = content if isinstance(content, Mapping) else {}
+        tid_raw = (
+            raw.get("task_id")
+            or raw.get("id")
+            or inner.get("task_id")
+            or inner.get("id")
+        )
+        require(
+            isinstance(tid_raw, str) and bool(tid_raw.strip()),
+            "task record requires non-empty task_id",
+        )
+        assert isinstance(tid_raw, str)
+        tid = tid_raw.strip()
+
+        ns_raw = raw.get("namespace") if "namespace" in raw else inner.get("namespace", "default")
+        require(isinstance(ns_raw, str), "task namespace must be a string")
+        assert isinstance(ns_raw, str)
+        ns = ns_raw.strip() or "default"
+
+        state_raw: Any = None
+        for source in (raw, inner):
+            for key in ("effective_state", "state", "status"):
+                if source.get(key) is not None:
+                    state_raw = source[key]
+                    break
+            if state_raw is not None:
+                break
+        if state_raw is None:
+            state = "open"
+        else:
+            require(
+                isinstance(state_raw, str) and bool(state_raw.strip()),
+                "task state must be a non-empty string",
+            )
+            assert isinstance(state_raw, str)
+            state = state_raw.strip()
+
+        raw_targets = (
+            raw.get("target_repos") if "target_repos" in raw else inner.get("target_repos")
+        )
+        targets_list = list(_norm_str_tuple(raw_targets, label="target_repos"))
+
+        tags_raw = raw.get("tags") if "tags" in raw else inner.get("tags")
+        if tags_raw is not None:
+            for tag in _norm_str_tuple(tags_raw, label="tags"):
+                if tag.startswith("repo:") and len(tag) > 5:
+                    repo_name = tag[5:].strip()
+                    if repo_name and repo_name not in targets_list:
+                        targets_list.append(repo_name)
+
+        kind_raw = raw.get("kind") if "kind" in raw else inner.get("kind", "task")
+        require(isinstance(kind_raw, str), "task kind must be a string")
+        assert isinstance(kind_raw, str)
+
+        body_raw = raw.get("body_text")
+        if body_raw is None:
+            if "body_text" in inner:
+                body_raw = inner["body_text"]
+            else:
+                parts = [
+                    p
+                    for p in (inner.get("title"), inner.get("description"))
+                    if isinstance(p, str) and p.strip()
+                ]
+                body_raw = "\n".join(parts)
+        require(isinstance(body_raw, str), "task body_text must be a string")
+        assert isinstance(body_raw, str)
+
         return cls(
             task_id=tid,
             namespace=ns,
             state=state,
-            target_repos=targets,
-            kind=str(raw.get("kind", "task")).strip(),
-            body_text=str(raw.get("body_text", "")),
+            target_repos=tuple(targets_list),
+            kind=kind_raw.strip(),
+            body_text=body_raw,
         )
 
 
@@ -356,15 +528,18 @@ def check_eo1_unregistered_and_legacy(
 ) -> list[OwnershipFinding]:
     """EO-1: Detect active non-terminal tasks targeting legacy-frozen or unregistered repos."""
     active_tasks = [t for t in tasks if not t.is_terminal()]
+    known_repo_ids = {r.repo_id for r in repos}
     findings: list[OwnershipFinding] = []
     for repo in sorted(repos, key=lambda r: r.repo_id):
         if repo.role == OwnershipRole.external_mirror:
             continue
-        matched = [
-            f"{t.namespace}:{t.task_id}"
-            for t in active_tasks
-            if _match_task_to_repo(t, repo.repo_id, common_word_exclusions)
-        ]
+        matched = sorted(
+            {
+                f"{t.namespace}:{t.task_id}"
+                for t in active_tasks
+                if _match_task_to_repo(t, repo.repo_id, common_word_exclusions)
+            }
+        )
         if repo.role == OwnershipRole.legacy_frozen and matched:
             findings.append(
                 OwnershipFinding(
@@ -393,11 +568,36 @@ def check_eo1_unregistered_and_legacy(
                     evidence={"open_task_count": len(matched), "sample_tasks": matched[:10]},
                 )
             )
+
+    unknown_targets: dict[str, set[str]] = defaultdict(set)
+    for task in active_tasks:
+        label = f"{task.namespace}:{task.task_id}"
+        for target_repo in task.target_repos:
+            if target_repo not in known_repo_ids:
+                unknown_targets[target_repo].add(label)
+    for target_repo, task_labels in sorted(unknown_targets.items()):
+        matched_unknown = sorted(task_labels)
+        findings.append(
+            OwnershipFinding(
+                invariant=OwnershipInvariant.EO1,
+                severity=FindingSeverity.high,
+                subject=target_repo,
+                repos=(target_repo,),
+                message=(
+                    f"Undescribed repository {target_repo!r} has {len(matched_unknown)} active "
+                    "non-terminal task(s) with no registered descriptor."
+                ),
+                evidence={
+                    "open_task_count": len(matched_unknown),
+                    "sample_tasks": matched_unknown[:10],
+                },
+            )
+        )
     return findings
 
 
 def _is_archive_path(rel_path: str) -> bool:
-    parts = {p.lower() for p in Path(rel_path).parts}
+    parts = {p.lower() for p in PurePosixPath(rel_path.replace("\\", "/")).parts}
     return bool(parts & DEFAULT_ARCHIVE_DIR_PARTS)
 
 
@@ -641,8 +841,14 @@ def evaluate_ecosystem_ownership(
     common_word_exclusions: frozenset[str] = DEFAULT_COMMON_WORD_REPOS,
 ) -> dict[str, Any]:
     """Run all five deterministic EO-1..EO-5 checks and emit a sealed receipt."""
+    seen_repo_ids: set[str] = set()
     for repo in repos:
         repo.validate()
+        require(
+            repo.repo_id not in seen_repo_ids,
+            f"duplicate repo_id {repo.repo_id!r} in ecosystem ownership descriptors",
+        )
+        seen_repo_ids.add(repo.repo_id)
 
     findings: list[OwnershipFinding] = [
         *check_eo1_unregistered_and_legacy(
@@ -714,15 +920,16 @@ class OwnershipExtractorRegistry:
             isinstance(extractor, RepoOwnershipExtractor),
             f"extractor for {norm!r} must implement RepoOwnershipExtractor.extract_repo(...)",
         )
-        if not overwrite:
-            require(
-                norm not in self.registered_keys(), f"extractor already registered for {norm!r}"
-            )
-        self._registry.register(self._descriptor(norm), extractor, overwrite=True)
+        self._registry.register(self._descriptor(norm), extractor, overwrite=overwrite)
 
     def get(self, key: str) -> RepoOwnershipExtractor:
         norm = key.strip().lower()
-        entry = self._registry.find(norm, contracts.registration.OWNERSHIP_EXTRACTOR)
+        entry = self._registry.find(
+            norm,
+            contracts.registration.OWNERSHIP_EXTRACTOR,
+            protocol=ECOSYSTEM_OWNERSHIP_SCHEMA,
+            edition="1",
+        )
         if entry is None:
             raise DomainSdkError(
                 f"no ownership extractor registered for {norm!r}; "
@@ -732,4 +939,31 @@ class OwnershipExtractorRegistry:
         return extractor
 
     def registered_keys(self) -> tuple[str, ...]:
-        return self._registry.provider_ids(contracts.registration.OWNERSHIP_EXTRACTOR)
+        return tuple(
+            sorted(
+                {
+                    entry.descriptor.provider_id
+                    for entry in self._registry.entries(contracts.registration.OWNERSHIP_EXTRACTOR)
+                    if entry.descriptor.protocol == ECOSYSTEM_OWNERSHIP_SCHEMA
+                    and entry.descriptor.edition == "1"
+                }
+            )
+        )
+
+
+_DEFAULT_OWNERSHIP_REGISTRY = OwnershipExtractorRegistry(ports.default_registry())
+
+
+def register_ownership_extractor(
+    key: str,
+    extractor: RepoOwnershipExtractor,
+    *,
+    overwrite: bool = False,
+) -> None:
+    """Register a `RepoOwnershipExtractor` on the default process registry."""
+    _DEFAULT_OWNERSHIP_REGISTRY.register(key, extractor, overwrite=overwrite)
+
+
+def get_default_ownership_extractor_registry() -> OwnershipExtractorRegistry:
+    """Deprecated: return the process-wide view over `ports.registry.default_registry()`."""
+    return _DEFAULT_OWNERSHIP_REGISTRY

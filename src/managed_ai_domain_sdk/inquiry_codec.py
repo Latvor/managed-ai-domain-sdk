@@ -9,9 +9,22 @@ from importlib.resources import files
 from typing import Any
 
 from .inquiry_wire import NativeCommand, PerspectiveBasis, ResearchFindingV1
-from .types import DomainSdkError, require, sha256_bytes, strict_json_loads
+from .types import DomainSdkError, canonical_json_bytes, require, sha256_bytes, strict_json_loads
 
-_SCHEMA = json.loads(files(__package__).joinpath('inquiry_schema.json').read_bytes())
+INQUIRY_SCHEMA_SHA256 = "a42955778beb61aa6a97e3a1653da291658535f816b6ceade3296a74ff333ec3"
+
+
+def _load_pinned_schema(raw: bytes) -> dict[str, Any]:
+    doc = strict_json_loads(raw, label="inquiry_schema.json")
+    actual = sha256_bytes(canonical_json_bytes(doc))
+    require(
+        actual == INQUIRY_SCHEMA_SHA256,
+        f"inquiry_schema.json digest mismatch: expected {INQUIRY_SCHEMA_SHA256}, got {actual}",
+    )
+    return dict(doc)
+
+
+_SCHEMA = _load_pinned_schema(files(__package__).joinpath('inquiry_schema.json').read_bytes())
 _DEFS = _SCHEMA['$defs']
 NEUTRAL_WIRE_ALIASES: dict[str, str] = {
     'AskExternalInquiry': 'AskResearch',

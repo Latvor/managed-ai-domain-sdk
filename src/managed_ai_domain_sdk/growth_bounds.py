@@ -15,6 +15,7 @@ Contract for E4), and Flexible Bandwidth vs. Brittle Hard Ceilings control modes
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -72,6 +73,7 @@ DECISION_RULES: tuple[str, ...] = (
     "ephemeral_local_map",
     "persistent_index_with_m2_guard",
     "enforce_bound_or_evict",
+    "infeasible_sla",
 )
 
 ASYMPTOTIC_CLASSES: tuple[str, ...] = (
@@ -186,14 +188,22 @@ class GrowthTrajectory:
         if gc == "equilibrium_queue":
             if self.mu > 0.0 and self.lam < self.mu:
                 rho = self.lam / self.mu
-                return rho / (1.0 - rho)
+                steady = rho / (1.0 - rho)
+                return max(steady, self.n0 - (self.mu - self.lam) * t_pos)
             if self.lam > self.mu:
                 return self.n0 + (self.lam - self.mu) * t_pos
             return self.n0 + math.sqrt(self.lam * t_pos)
         if gc == "relational_product":
             return self.kappa * (self.u0 + self.lam_u * t_pos) * (self.i0 + self.lam_i * t_pos)
+        if self.n0 == 0.0:
+            return 0.0
+        if self.branch_b == 1.0:
+            return self.n0
         exp = self.d0 + self.lam_d * t_pos
-        return float("inf") if exp > 500.0 else self.n0 * (self.branch_b**exp)
+        log_val = math.log(self.n0) + exp * math.log(self.branch_b)
+        if log_val >= math.log(sys.float_info.max):
+            return float("inf")
+        return math.exp(log_val)
 
     def time_to_cliff(self, n_star: float) -> float | None:
         """Return inverse t* = N^{-1}(N*), or None when N(t) never reaches N*."""
@@ -216,7 +226,8 @@ class GrowthTrajectory:
     def _queue_time_to_cliff(self, n_star: float) -> float | None:
         if self.mu > 0.0 and self.lam < self.mu:
             rho = self.lam / self.mu
-            return 0.0 if (rho / (1.0 - rho)) >= n_star else None
+            steady = rho / (1.0 - rho)
+            return 0.0 if max(self.n0, steady) >= n_star else None
         if self.n0 >= n_star:
             return 0.0
         if self.lam > self.mu:
@@ -237,9 +248,11 @@ class GrowthTrajectory:
         return max(0.0, (-b + math.sqrt(disc)) / (2.0 * a)) if disc >= 0.0 else None
 
     def _combinatorial_time_to_cliff(self, n_star: float) -> float | None:
-        if self.n0 <= 0.0 or self.branch_b <= 1.0:
+        if self.n0 <= 0.0:
             return None
-        if self.n0 * (self.branch_b**self.d0) >= n_star:
+        if self.branch_b <= 1.0:
+            return 0.0 if self.n0 >= n_star else None
+        if math.log(self.n0) + self.d0 * math.log(self.branch_b) >= math.log(n_star):
             return 0.0
         if self.lam_d <= 0.0:
             return None
@@ -253,9 +266,12 @@ class GrowthTrajectory:
         if gc == "equilibrium_queue":
             return self.lam >= self.mu and self.lam > 0.0
         if gc == "relational_product":
-            return self.lam_u > 0.0 or self.lam_i > 0.0
+            return self.kappa > 0.0 and (
+                (self.lam_u > 0.0 and (self.i0 > 0.0 or self.lam_i > 0.0))
+                or (self.lam_i > 0.0 and (self.u0 > 0.0 or self.lam_u > 0.0))
+            )
         if gc == "combinatorial":
-            return self.lam_d > 0.0
+            return self.n0 > 0.0 and self.branch_b > 1.0 and self.lam_d > 0.0
         return False
 
 
@@ -490,16 +506,40 @@ def _solve_crossover_n_star(workload: WorkloadProfile) -> float | None:
     return round(hi, 3)
 
 
+def default_absent_bounds() -> CapacityBounds:
+    """Fail-closed default capacity envelope when a workload omits bounds metadata."""
+    return CapacityBounds(n_min=0.0, n_max=None, n_p50=0.0, n_p99=0.0, enforced_by="none_assumed")
+
+
+def is_effectively_unbounded(trajectory: GrowthTrajectory, bounds: CapacityBounds) -> bool:
+    """Return True when capacity is unbounded or merely assumed (`none_assumed`) under growth."""
+    trajectory.validate()
+    bounds.validate()
+    if bounds.n_max is None:
+        return trajectory.has_unbounded_growth() or bounds.enforced_by == "none_assumed"
+    return bounds.enforced_by == "none_assumed" and trajectory.has_unbounded_growth()
+
+
+def cost_flow_growth_class(trajectory: GrowthTrajectory) -> str:
+    """Map a `GrowthTrajectory` to its `GROWTH_CLASS_WEIGHTS` key, distinguishing queue blowup."""
+    trajectory.validate()
+    if trajectory.growth_class == "equilibrium_queue" and trajectory.has_unbounded_growth():
+        return "equilibrium_queue_blowup"
+    return trajectory.growth_class
+
+
 def _decide_rule(
     trajectory: GrowthTrajectory,
     bounds: CapacityBounds,
     workload: WorkloadProfile,
     best_structure: str,
     n_star: float | None,
+    *,
+    feasible_count: int = 1,
 ) -> str:
-    unbounded_blowup = bounds.n_max is None and (
-        trajectory.has_unbounded_growth() or bounds.enforced_by == "none_assumed"
-    )
+    if feasible_count == 0:
+        return "infeasible_sla"
+    unbounded_blowup = is_effectively_unbounded(trajectory, bounds)
     if workload.scope == "intra_call":
         if (
             bounds.n_max is not None
@@ -562,17 +602,26 @@ def optimize_structure(
         )
 
     feasible = [c for c in candidates if c["feasible"]]
-    pool = feasible if feasible else candidates
+    capable = [c for c in candidates if "lacks_range_or_order" not in c["infeasible_reasons"]]
+    pool = feasible if feasible else (capable if capable else candidates)
     best = min(pool, key=lambda c: (float(c["objective_cost"]), str(c["structure"])))
     n_star = _solve_crossover_n_star(workload)
     t_cliff = trajectory.time_to_cliff(n_star) if n_star is not None else None
-    rule = _decide_rule(trajectory, bounds, workload, str(best["structure"]), n_star)
+    rule = _decide_rule(
+        trajectory,
+        bounds,
+        workload,
+        str(best["structure"]),
+        n_star,
+        feasible_count=len(feasible),
+    )
 
     return seal_document(
         {
             "bounds": bounds.to_dict(),
             "candidates": candidates,
             "control_mode": ctrl.to_dict(),
+            "cost_flow_growth_class": cost_flow_growth_class(trajectory),
             "crossover_n_star": n_star,
             "decision_rule": rule,
             "feasible_count": len(feasible),
@@ -591,6 +640,7 @@ def evaluate_complexity_ceiling(
     bounds: CapacityBounds,
     exception_claim: str = "none",
     solver_contract: NoOutageSolverContract | None = None,
+    e1_witness: str | None = None,
 ) -> dict[str, Any]:
     """Enforce Default Complexity Ceiling Policy (<= O(N)) with E1..E4 justified exceptions."""
     require(
@@ -608,7 +658,11 @@ def evaluate_complexity_ceiling(
     if asymptotic_class in ("O(1)", "O(log N)", "O(N)"):
         compliant, status = True, "within_linear_ceiling"
     elif exception_claim == "E1_info_theoretic_or_output_bound":
-        compliant, status = True, "allowed_E1_info_theoretic_or_output_bound"
+        has_witness = isinstance(e1_witness, str) and bool(e1_witness.strip())
+        if asymptotic_class == "O(N log N)" or has_witness:
+            compliant, status = True, "allowed_E1_info_theoretic_or_output_bound"
+        else:
+            compliant, status = False, "rejected_E1_requires_witness_above_n_log_n"
     elif exception_claim == "E2_hard_bounded_small_n":
         compliant = (
             bounds.enforced_by != "none_assumed"

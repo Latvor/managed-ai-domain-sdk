@@ -156,6 +156,21 @@ def _rounded(value: float) -> float:
     return round(value, DECISION_PLACES) + 0.0
 
 
+def _canonical_numbers(value: Any) -> Any:
+    """Normalize numeric spelling for content digests: integral floats -> int, -0.0 -> 0."""
+    if type(value) is float:
+        if value == 0.0:
+            return 0
+        if value.is_integer():
+            return int(value)
+        return value
+    if isinstance(value, dict):
+        return {k: _canonical_numbers(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_canonical_numbers(item) for item in value]
+    return value
+
+
 # ---------------------------------------------------------------------------
 # input shapes
 
@@ -326,6 +341,7 @@ class RouterInput:
     open_obligation: str | None = None
     known_hazard: bool = False
     urgent_fix_pending: bool = False
+    observed_members: frozenset[str] = frozenset()
     contract: str = SELF_IMPROVEMENT_ROUTER_CONTRACT
 
     def world_names(self) -> tuple[str, ...]:
@@ -368,7 +384,12 @@ class RouterInput:
             _flag(getattr(self, name), name)
         if self.open_obligation is not None:
             _text(self.open_obligation, "open_obligation")
-        for name in ("pending_study_keys", "parked_negative_keys", "adopted_keys"):
+        for name in (
+            "pending_study_keys",
+            "parked_negative_keys",
+            "adopted_keys",
+            "observed_members",
+        ):
             require(isinstance(getattr(self, name), frozenset), f"{name} must be a frozenset")
             _key_set(getattr(self, name), name)
 
@@ -419,7 +440,7 @@ class RouterInput:
         return self
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        doc: dict[str, Any] = {
             "adopted_keys": sorted(self.adopted_keys),
             "contract": self.contract,
             "decided_at_ms": self.decided_at_ms,
@@ -439,9 +460,12 @@ class RouterInput:
             "urgent_fix_pending": self.urgent_fix_pending,
             "worlds": [world.to_dict() for world in self.worlds],
         }
+        if self.observed_members:
+            doc["observed_members"] = sorted(self.observed_members)
+        return doc
 
     def digest(self) -> str:
-        return sha256_bytes(canonical_json_bytes(self.validate().to_dict()))
+        return sha256_bytes(canonical_json_bytes(_canonical_numbers(self.validate().to_dict())))
 
 
 def _validate_signal(signal: Any, worlds: tuple[str, ...], fixes: frozenset[str]) -> None:
@@ -528,9 +552,10 @@ class SignalValue:
     spend: float
     net_value: float
     affordable: bool
+    blocked_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        doc: dict[str, Any] = {
             "affordable": self.affordable,
             "expected_terminal_loss": self.expected_terminal_loss,
             "gross_evsi": self.gross_evsi,
@@ -539,6 +564,9 @@ class SignalValue:
             "spend": self.spend,
             "total_cost": self.total_cost,
         }
+        if self.blocked_reason is not None:
+            doc["blocked_reason"] = self.blocked_reason
+        return doc
 
 
 @dataclass(frozen=True)
@@ -657,13 +685,26 @@ def signal_value(
     feasible: Mapping[str, Mapping[str, float]],
     gated: Mapping[str, Mapping[str, float]],
 ) -> tuple[float, float]:
-    """Return ``(gross EVSI, expected terminal loss)`` unrounded for one signal."""
+    """Return ``(gross EVSI, expected terminal loss)`` unrounded for one signal.
+
+    For each outcome ``y`` with positive predictive mass, evaluates only options that
+    remain feasible under the posterior conditioned on ``y`` (studies require at least
+    two credible worlds after ``y``) plus any witness-gated local fixes unlocked by ``y``.
+    """
     posterior = request.posterior()
     best_now = min(_expected(posterior, losses) for losses in feasible.values())
+    study_prefix = f"{OPEN_DEDUPLICATED_STUDY}:"
     terms: list[float] = []
     for outcome in signal.outcomes():
         weight = {w: posterior[w] * signal.likelihood[w][outcome] for w in posterior}
-        candidates = list(feasible.values())
+        if math.fsum(weight.values()) <= 0.0:
+            continue
+        credible_after = sum(1 for val in weight.values() if val > 0.0)
+        candidates = [
+            losses
+            for name, losses in feasible.items()
+            if not (name.startswith(study_prefix) and credible_after < 2)
+        ]
         candidates.extend(gated[name] for name in signal.unlocks.get(outcome, ()) if name in gated)
         terms.append(min(math.fsum(weight[w] * c[w] for w in weight) for c in candidates))
     terminal = math.fsum(terms)
@@ -690,11 +731,14 @@ def route(request: RouterInput) -> RouteDecision:
 
     signals: list[SignalValue] = []
     for signal in request.signals:
+        overlap = set(signal.members) & request.observed_members
         gross, terminal = signal_value(request, signal, feasible, gated)
         spend = _rounded(signal.spend)
-        affordable = spend <= _rounded(signal.registered_cap) and spend <= _rounded(
+        budget_ok = spend <= _rounded(signal.registered_cap) and spend <= _rounded(
             request.remaining_budget
         )
+        blocked_reason = "member_already_observed" if overlap else None
+        affordable = budget_ok and blocked_reason is None
         signals.append(
             SignalValue(
                 signal.name,
@@ -704,6 +748,7 @@ def route(request: RouterInput) -> RouteDecision:
                 spend,
                 _rounded(gross - signal.total_cost),
                 affordable,
+                blocked_reason=blocked_reason,
             )
         )
 
@@ -764,6 +809,11 @@ def apply_signal_return(request: RouterInput, signal_name: str, outcome: str) ->
     signal = next((s for s in request.signals if s.name == signal_name), None)
     if signal is None:
         raise DomainSdkError(f"unknown signal {signal_name!r}")
+    overlap = sorted(set(signal.members) & request.observed_members)
+    require(
+        not overlap,
+        f"signal {signal_name!r} overlaps already observed member(s) {overlap}",
+    )
     require(outcome in signal.outcomes(), f"signal {signal_name} has no outcome {outcome!r}")
     spend = signal.spend
     require(
@@ -788,6 +838,7 @@ def apply_signal_return(request: RouterInput, signal_name: str, outcome: str) ->
         local_fixes=fixes,
         signals=tuple(s for s in request.signals if s.name != signal_name),
         remaining_budget=max(0.0, request.remaining_budget - spend),
+        observed_members=request.observed_members | frozenset(signal.members),
     )
     return updated.validate()
 
@@ -833,6 +884,7 @@ def router_input_from_dict(doc: Mapping[str, Any]) -> RouterInput:
             "pending_study_keys",
             "parked_negative_keys",
             "adopted_keys",
+            "observed_members",
             "open_obligation",
             "known_hazard",
             "urgent_fix_pending",
@@ -878,6 +930,7 @@ def router_input_from_dict(doc: Mapping[str, Any]) -> RouterInput:
         pending_study_keys=_key_set(top.get("pending_study_keys", []), "pending_study_keys"),
         parked_negative_keys=_key_set(top.get("parked_negative_keys", []), "parked_negative_keys"),
         adopted_keys=_key_set(top.get("adopted_keys", []), "adopted_keys"),
+        observed_members=_key_set(top.get("observed_members", []), "observed_members"),
         open_obligation=top.get("open_obligation"),
         known_hazard=top.get("known_hazard", False),
         urgent_fix_pending=top.get("urgent_fix_pending", False),

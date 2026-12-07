@@ -433,8 +433,13 @@ class HigherOrderMotifCertificate:
         return self
 
     def independent_roots(self) -> frozenset[str]:
-        """Repeated pages, attempts or edited copies of one root count once."""
-        return frozenset(occurrence.independent_root for occurrence in self.occurrences)
+        """Repeated pages, attempts, whitespace variants, or relabelled copies of the same
+        witnessed anchor-digest set count once."""
+        by_witness: dict[frozenset[str], set[str]] = {}
+        for occurrence in self.occurrences:
+            label = occurrence.independent_root.strip()
+            by_witness.setdefault(occurrence.anchor_digests(), set()).add(label)
+        return frozenset(min(labels) for labels in by_witness.values())
 
     def to_dict(self) -> dict[str, Any]:
         occurrences = sorted(
@@ -634,6 +639,7 @@ class LongitudinalAccrualRecord:
     natural_sites: int
     proposed_natural_sites: int
     pooled_from: tuple[str, ...] = ()
+    correction_reason: str = ""
     contract: str = MOTIF_ACCRUAL_CONTRACT
 
     def validate(self) -> LongitudinalAccrualRecord:
@@ -684,6 +690,7 @@ class LongitudinalAccrualRecord:
         )
         for source in self.pooled_from:
             _require_identifier(source, "pooled_from")
+        require(isinstance(self.correction_reason, str), "correction_reason must be a string")
         return self
 
     @property
@@ -691,7 +698,7 @@ class LongitudinalAccrualRecord:
         return (self.domain_id, self.family_id, self.regime, self.window)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        doc: dict[str, Any] = {
             "contract": self.contract,
             "domain_id": self.domain_id,
             "family_hits": self.family_hits,
@@ -715,6 +722,9 @@ class LongitudinalAccrualRecord:
             "window": self.window,
             "wrong": self.wrong,
         }
+        if self.correction_reason.strip():
+            doc["correction_reason"] = self.correction_reason.strip()
+        return doc
 
     def digest(self) -> str:
         return _digest(self.to_dict())
@@ -726,7 +736,9 @@ def accrual_heads(
     """Validate every append-only chain and return its head per stream.
 
     Each stream must run 0..n without gaps or forks, each edition must name its
-    predecessor's digest, and the roster may grow but never shrink.
+    predecessor's digest, rosters and historical issued calls may grow but never shrink,
+    maturity is monotonic, and downward restatement of `wrong`/`unknown` under an
+    unchanged roster requires an explicit `correction_reason`.
     """
     streams: dict[tuple[str, str, str, str], list[LongitudinalAccrualRecord]] = {}
     for record in records:
@@ -748,6 +760,30 @@ def accrual_heads(
                     record.roster_n >= previous.roster_n,
                     f"accrual stream {stream} roster shrank at edition {index}",
                 )
+                require(
+                    record.null_n >= previous.null_n,
+                    f"accrual stream {stream} null_n shrank at edition {index}",
+                )
+                require(
+                    record.natural_sites >= previous.natural_sites,
+                    f"accrual stream {stream} natural_sites shrank at edition {index}",
+                )
+                require(
+                    record.issued >= previous.issued,
+                    f"accrual stream {stream} issued calls shrank at edition {index}",
+                )
+                require(
+                    not (previous.mature and not record.mature),
+                    f"accrual stream {stream} reverted mature edition at {index}",
+                )
+                if record.roster_n == previous.roster_n and (
+                    record.wrong < previous.wrong or record.unknown < previous.unknown
+                ):
+                    require(
+                        bool(record.correction_reason.strip()),
+                        f"accrual stream {stream} edition {index} restated wrong/unknown downward "
+                        "under an unchanged roster without an explicit correction_reason",
+                    )
                 require(
                     record.generation == previous.generation,
                     f"accrual stream {stream} changed generation; open a new stream",

@@ -5,8 +5,10 @@ extractors, impact providers, or any owner-defined capability) is registered und
 `ProviderDescriptor` key `(provider_id, capability, protocol, edition)`.
 
 `ambiguity.AmbiguityExtractorRegistry` and `ecosystem_ownership.OwnershipExtractorRegistry`
-are deprecated views over this registry. They keep their old behaviour, and anything
-registered through them is visible here.
+are deprecated views over `ProviderRegistry`. Pass `default_registry()` (or use
+`get_default_extractor_registry()` / `get_default_ownership_extractor_registry()`) so
+registrations through the deprecated views are visible in the process-wide canonical registry;
+constructing a view with no argument wraps a fresh isolated `ProviderRegistry`.
 """
 
 from __future__ import annotations

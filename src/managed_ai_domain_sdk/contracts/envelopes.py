@@ -9,7 +9,7 @@ publish -> `PublicationIntent` (the receiving platform performs the guarded comm
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -53,10 +53,12 @@ class ObservationEnvelope:
         require(is_identifier(self.domain_id), "observation domain_id must be an identifier")
         require(bool(self.source_cut.strip()), "observation source_cut is required")
         _require_digest(self.payload_digest, "observation payload_digest")
+        require(type(self.complete) is bool, "observation complete must be a boolean")
         for pin in self.pins:
             pin.validate()
         require(
-            self.complete or bool(self.incomplete_reason.strip()),
+            self.complete
+            or (isinstance(self.incomplete_reason, str) and bool(self.incomplete_reason.strip())),
             "an incomplete observation must state why",
         )
         return self
@@ -98,6 +100,11 @@ class EvidenceVerdict:
             self.outcome in VERDICT_OUTCOMES,
             f"verdict outcome must be one of {list(VERDICT_OUTCOMES)}",
         )
+        for ref in self.evidence_refs:
+            require(
+                isinstance(ref, str) and bool(ref.strip()),
+                "evidence_refs entries must be non-empty strings",
+            )
         require(
             self.outcome == "insufficient" or bool(self.evidence_refs),
             "a decided verdict must cite evidence",
@@ -131,17 +138,50 @@ class PublicationIntent:
     labels: Mapping[str, str] = field(default_factory=dict)
     contract: str = PUBLICATION_INTENT_CONTRACT
 
-    def validate(self) -> PublicationIntent:
+    def validate(
+        self,
+        *,
+        allowed_targets: Iterable[str] | None = None,
+    ) -> PublicationIntent:
         require(self.contract == PUBLICATION_INTENT_CONTRACT, "wrong publication contract")
         require(is_identifier(self.domain_id), "publication domain_id must be an identifier")
         _require_digest(self.verdict_digest, "publication verdict_digest")
         _require_digest(self.payload_digest, "publication payload_digest")
-        require(bool(self.target.strip()), "publication target is required")
+        require(
+            isinstance(self.target, str) and bool(self.target.strip()),
+            "publication target is required",
+        )
+        if allowed_targets is not None:
+            allowed = frozenset(allowed_targets)
+            require(
+                self.target in allowed,
+                f"publication target {self.target!r} is not declared in "
+                f"publish.targets {sorted(allowed)}",
+            )
         if self.expected_version is not None and (
             type(self.expected_version) is not int or self.expected_version < 0
         ):
             raise DomainSdkError("publication expected_version must be a non-negative integer")
         return self
+
+    def validate_against_binding(self, binding_summary: Mapping[str, Any]) -> PublicationIntent:
+        """Validate this publication intent against a `domain-binding/1` summary."""
+        ports_map = binding_summary.get("ports")
+        require(isinstance(ports_map, Mapping), "binding summary requires ports")
+        assert isinstance(ports_map, Mapping)
+        publish = ports_map.get("publish")
+        require(
+            isinstance(publish, Mapping) and publish.get("status") == "supported",
+            "binding does not declare a supported publish port",
+        )
+        assert isinstance(publish, Mapping)
+        targets = publish.get("targets")
+        require(
+            isinstance(targets, list | tuple) and len(targets) > 0,
+            "binding publish port does not declare publish.targets",
+        )
+        assert isinstance(targets, list | tuple)
+        return self.validate(allowed_targets=targets)
 
     def to_dict(self) -> dict[str, Any]:
         return {

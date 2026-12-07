@@ -11,11 +11,22 @@ from .growth_bounds import (
     CONTROL_MODE_FACTORS,
     ENFORCED_BOUND_FACTORS,
     GROWTH_CLASS_WEIGHTS,
+    CapacityBounds,
+    GrowthTrajectory,
     compute_growth_multiplier,
+    cost_flow_growth_class,
 )
 from .inquiry_wire import (GraphRefV2, PrepareTurn, TurnAdmission, AnchorAck, AttentionEvent)
-from .types import sha256_bytes, strict_json_loads
-from .types import ATTENTION_SCHEMA, GROWTH_BOUNDS_SCHEMA, require, seal_document
+from .types import (
+    ATTENTION_SCHEMA,
+    COORD_CLUSTER_ORIENTATION_CUE_SCHEMA,
+    COORD_ORIENTATION_RECEIPT_SCHEMA,
+    GROWTH_BOUNDS_SCHEMA,
+    require,
+    seal_document,
+    sha256_bytes,
+    strict_json_loads,
+)
 
 
 @dataclass(frozen=True)
@@ -260,6 +271,50 @@ class CostFlowStep:
             "read_share must be finite in [0, 1]",
         )
 
+    @classmethod
+    def from_growth_assessment(
+        cls,
+        *,
+        step_id: str,
+        daily_frequency: float,
+        unit_cost: float,
+        trajectory: GrowthTrajectory,
+        bounds: CapacityBounds,
+        ceiling_verdict: Mapping[str, Any],
+        loop_multiplier: float = 1.0,
+        control_mode: str = "elastic_bandwidth",
+        read_share: float = 0.5,
+    ) -> CostFlowStep:
+        """Build a `CostFlowStep` deriving weight class and ceiling flags from sealed evidence."""
+        require(
+            isinstance(ceiling_verdict, Mapping)
+            and ceiling_verdict.get("schema") == GROWTH_BOUNDS_SCHEMA
+            and type(ceiling_verdict.get("ceiling_violation")) is bool,
+            "ceiling_verdict must be a sealed growth-bounds/1 ceiling evaluation",
+        )
+        bounds.validate()
+        solver_doc = ceiling_verdict.get("solver_contract")
+        if ceiling_verdict.get("exception_claim") == "E4_no_outage_solver":
+            solver_verified = bool(
+                isinstance(solver_doc, Mapping) and solver_doc.get("compliant") is True
+            )
+        else:
+            solver_verified = bool(ceiling_verdict.get("compliant") is True)
+        step = cls(
+            step_id=step_id,
+            daily_frequency=daily_frequency,
+            unit_cost=unit_cost,
+            loop_multiplier=loop_multiplier,
+            growth_class=cost_flow_growth_class(trajectory),
+            enforced_by=bounds.enforced_by,
+            control_mode=control_mode,
+            read_share=read_share,
+            ceiling_violation=bool(ceiling_verdict["ceiling_violation"]),
+            solver_contract_verified=solver_verified,
+        )
+        step.validate()
+        return step
+
 
 def step_growth_multiplier(step: CostFlowStep) -> float:
     """Return deterministic `growth-bounds/1` weighting multiplier for a CostFlowStep."""
@@ -414,8 +469,8 @@ def _check_orientation(prepared: PrepareTurn, ack: AnchorAck,
             sha256_bytes(proof.receipt_bytes) == receipt_ref['body_digest'], 'orientation bytes mismatch')
     cue = strict_json_loads(proof.cue_bytes)
     receipt = strict_json_loads(proof.receipt_bytes)
-    require(cue.get('schema') == 'cluster-orientation-cue/1' and
-            receipt.get('schema') == 'orientation-receipt/1' and
+    require(cue.get('schema') == COORD_CLUSTER_ORIENTATION_CUE_SCHEMA and
+            receipt.get('schema') == COORD_ORIENTATION_RECEIPT_SCHEMA and
             receipt.get('cue_digest') == cue.get('cue_digest') == proof.accepted_cue_digest,
             'wrong native receipt or cue')
     require(set(receipt) == {'schema', 'cue_digest', 'oriented_clusters', 'consulted_sources',

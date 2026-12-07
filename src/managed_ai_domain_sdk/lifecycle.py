@@ -174,6 +174,17 @@ def validate_lifecycle_plan(
             len(seam_rows) >= 1,
             "multi-domain A (+) B overlap requires at least one explicit SeamOwnershipSpec",
         )
+        crossed_set = set(composition["crossed_domains"])
+        bound_to_crossed = any(
+            seam.supplying_owner in crossed_set
+            and bool(set(seam.consuming_domains) & crossed_set)
+            for seam in seams
+        )
+        require(
+            bound_to_crossed,
+            "multi-domain A (+) B overlap requires at least one seam binding the crossed domains "
+            f"{sorted(crossed_set)}",
+        )
 
     return seal_document(
         {

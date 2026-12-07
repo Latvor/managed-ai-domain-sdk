@@ -17,8 +17,9 @@ The self-check uses neutral synthetic fixtures; it names no vertical domain or m
 from __future__ import annotations
 
 import argparse
+import math
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +93,32 @@ def _emit(doc: dict[str, Any], out_path: str | None) -> None:
     sys.stdout.write(rendered)
 
 
+def _require_strict_int(value: Any, label: str) -> int:
+    require(type(value) is int, f"{label} must be an integer")
+    assert type(value) is int
+    return value
+
+
+def _require_strict_float(value: Any, label: str) -> float:
+    require(
+        type(value) in (int, float) and math.isfinite(value),
+        f"{label} must be a finite number",
+    )
+    return float(value)
+
+
+def _require_strict_bool(value: Any, label: str) -> bool:
+    require(type(value) is bool, f"{label} must be a boolean")
+    assert type(value) is bool
+    return value
+
+
+def _require_strict_str(value: Any, label: str) -> str:
+    require(isinstance(value, str), f"{label} must be a string")
+    assert isinstance(value, str)
+    return value
+
+
 def run_audit_symmetry(raw: dict[str, Any]) -> dict[str, Any]:
     incidence = raw.get("incidence")
     require(
@@ -99,11 +126,23 @@ def run_audit_symmetry(raw: dict[str, Any]) -> dict[str, Any]:
         "input requires non-empty 'incidence' mapping",
     )
     assert isinstance(incidence, dict)
+    for key, cols in incidence.items():
+        require(isinstance(key, str), "incidence keys must be strings")
+        require(
+            isinstance(cols, list) and all(isinstance(item, str) for item in cols),
+            f"incidence[{key!r}] must be a list of strings",
+        )
     return audit_peer_symmetry(
         incidence,
-        jaccard_threshold=float(raw.get("jaccard_threshold", 0.50)),
-        min_column_density=float(raw.get("min_column_density", 0.75)),
-        min_peer_group_size=int(raw.get("min_peer_group_size", 3)),
+        jaccard_threshold=_require_strict_float(
+            raw.get("jaccard_threshold", 0.50), "jaccard_threshold"
+        ),
+        min_column_density=_require_strict_float(
+            raw.get("min_column_density", 0.75), "min_column_density"
+        ),
+        min_peer_group_size=_require_strict_int(
+            raw.get("min_peer_group_size", 3), "min_peer_group_size"
+        ),
     )
 
 
@@ -115,14 +154,29 @@ def run_audit_conservation(raw: dict[str, Any]) -> dict[str, Any]:
         isinstance(before, dict) and isinstance(after, dict),
         "before_fields and after_fields must be objects",
     )
-    require(isinstance(protected, list), "protected_keys must be a list")
+    require(
+        isinstance(protected, list) and all(isinstance(k, str) for k in protected),
+        "protected_keys must be a list of strings",
+    )
+    allowed_raw = raw.get("allowed_mutations")
+    if allowed_raw is None:
+        allowed_list: list[str] = []
+    else:
+        require(
+            isinstance(allowed_raw, list) and all(isinstance(k, str) for k in allowed_raw),
+            "allowed_mutations must be a list of strings",
+        )
+        assert isinstance(allowed_raw, list)
+        allowed_list = list(allowed_raw)
     assert isinstance(before, dict) and isinstance(after, dict) and isinstance(protected, list)
     return audit_conservation(
-        transformation_id=str(raw.get("transformation_id", "transform")),
+        transformation_id=_require_strict_str(
+            raw.get("transformation_id", "transform"), "transformation_id"
+        ),
         before_fields=before,
         after_fields=after,
-        protected_keys=[str(k) for k in protected],
-        allowed_mutations=[str(k) for k in (raw.get("allowed_mutations") or [])],
+        protected_keys=list(protected),
+        allowed_mutations=allowed_list,
     )
 
 
@@ -132,25 +186,47 @@ def run_compounding_cost(raw: dict[str, Any]) -> dict[str, Any]:
         isinstance(steps_raw, list) and len(steps_raw) > 0, "input requires non-empty 'steps' list"
     )
     assert isinstance(steps_raw, list)
-    steps = [
-        CostFlowStep(
-            step_id=str(s["step_id"]),
-            daily_frequency=float(s["daily_frequency"]),
-            unit_cost=float(s["unit_cost"]),
-            loop_multiplier=float(s.get("loop_multiplier", 1.0)),
-            growth_class=str(s.get("growth_class", "static_bounded")),
-            enforced_by=str(s.get("enforced_by", "compile_time_const")),
-            control_mode=str(s.get("control_mode", "elastic_bandwidth")),
-            read_share=float(s.get("read_share", 0.5)),
-            ceiling_violation=bool(s.get("ceiling_violation", False)),
-            solver_contract_verified=bool(s.get("solver_contract_verified", True)),
+    steps: list[CostFlowStep] = []
+    for idx, s in enumerate(steps_raw):
+        require(isinstance(s, Mapping), f"steps[{idx}] must be an object")
+        assert isinstance(s, Mapping)
+        steps.append(
+            CostFlowStep(
+                step_id=_require_strict_str(s["step_id"], f"steps[{idx}].step_id"),
+                daily_frequency=_require_strict_float(
+                    s["daily_frequency"], f"steps[{idx}].daily_frequency"
+                ),
+                unit_cost=_require_strict_float(s["unit_cost"], f"steps[{idx}].unit_cost"),
+                loop_multiplier=_require_strict_float(
+                    s.get("loop_multiplier", 1.0), f"steps[{idx}].loop_multiplier"
+                ),
+                growth_class=_require_strict_str(
+                    s.get("growth_class", "static_bounded"), f"steps[{idx}].growth_class"
+                ),
+                enforced_by=_require_strict_str(
+                    s.get("enforced_by", "compile_time_const"), f"steps[{idx}].enforced_by"
+                ),
+                control_mode=_require_strict_str(
+                    s.get("control_mode", "elastic_bandwidth"), f"steps[{idx}].control_mode"
+                ),
+                read_share=_require_strict_float(
+                    s.get("read_share", 0.5), f"steps[{idx}].read_share"
+                ),
+                ceiling_violation=_require_strict_bool(
+                    s.get("ceiling_violation", False), f"steps[{idx}].ceiling_violation"
+                ),
+                solver_contract_verified=_require_strict_bool(
+                    s.get("solver_contract_verified", True),
+                    f"steps[{idx}].solver_contract_verified",
+                ),
+            )
         )
-        for s in steps_raw
-    ]
     return compute_compounding_cost(
         steps,
-        horizon_days=int(raw.get("horizon_days", 30)),
-        weight_by_growth=bool(raw.get("weight_by_growth", False)),
+        horizon_days=_require_strict_int(raw.get("horizon_days", 30), "horizon_days"),
+        weight_by_growth=_require_strict_bool(
+            raw.get("weight_by_growth", False), "weight_by_growth"
+        ),
     )
 
 
@@ -159,17 +235,17 @@ def run_coverage_meters(raw: dict[str, Any]) -> dict[str, Any]:
     if probe_evidence is None and "probe_evidence" in raw:
         probe_evidence = {}
     return compute_coverage_meters(
-        total_anchors=int(raw["total_anchors"]),
-        indexed_anchors=int(raw["indexed_anchors"]),
-        static_flags_open=int(raw["static_flags_open"]),
-        stage5_hits=int(raw["stage5_hits"]),
-        total_chunks=int(raw["total_chunks"]),
-        fresh_chunks=int(raw["fresh_chunks"]),
-        escalations_open=int(raw["escalations_open"]),
+        total_anchors=_require_strict_int(raw["total_anchors"], "total_anchors"),
+        indexed_anchors=_require_strict_int(raw["indexed_anchors"], "indexed_anchors"),
+        static_flags_open=_require_strict_int(raw["static_flags_open"], "static_flags_open"),
+        stage5_hits=_require_strict_int(raw["stage5_hits"], "stage5_hits"),
+        total_chunks=_require_strict_int(raw["total_chunks"], "total_chunks"),
+        fresh_chunks=_require_strict_int(raw["fresh_chunks"], "fresh_chunks"),
+        escalations_open=_require_strict_int(raw["escalations_open"], "escalations_open"),
         empty_span_chunks=raw.get("empty_span_chunks", 0),
         probe_evidence=probe_evidence,
-        min_anchors_pct=float(raw.get("min_anchors_pct", 100.0)),
-        min_fresh_pct=float(raw.get("min_fresh_pct", 95.0)),
+        min_anchors_pct=_require_strict_float(raw.get("min_anchors_pct", 100.0), "min_anchors_pct"),
+        min_fresh_pct=_require_strict_float(raw.get("min_fresh_pct", 95.0), "min_fresh_pct"),
     )
 
 
@@ -187,15 +263,29 @@ def run_ecosystem_ownership_check(raw: dict[str, Any]) -> dict[str, Any]:
     repos_raw = raw.get("repos")
     require(isinstance(repos_raw, list), "input requires 'repos' list")
     assert isinstance(repos_raw, list)
-    repos = [RepoOwnershipDescriptor.from_mapping(item) for item in repos_raw]
-    tasks_raw = raw.get("tasks") or []
-    require(isinstance(tasks_raw, list), "'tasks' must be a list when provided")
-    assert isinstance(tasks_raw, list)
-    tasks = [TaskTargetRecord.from_mapping(item) for item in tasks_raw]
+    repos: list[RepoOwnershipDescriptor] = []
+    for idx, item in enumerate(repos_raw):
+        require(isinstance(item, Mapping), f"repos[{idx}] must be an object")
+        assert isinstance(item, Mapping)
+        repos.append(RepoOwnershipDescriptor.from_mapping(item))
+    tasks_raw = raw.get("tasks")
+    if tasks_raw is None:
+        tasks_list: list[Any] = []
+    else:
+        require(isinstance(tasks_raw, list), "'tasks' must be a list when provided")
+        assert isinstance(tasks_raw, list)
+        tasks_list = tasks_raw
+    tasks: list[TaskTargetRecord] = []
+    for idx, item in enumerate(tasks_list):
+        require(isinstance(item, Mapping), f"tasks[{idx}] must be an object")
+        assert isinstance(item, Mapping)
+        tasks.append(TaskTargetRecord.from_mapping(item))
     return evaluate_ecosystem_ownership(
         repos,
         tasks,
-        min_closed_modalities=int(raw.get("min_closed_modalities", 3)),
+        min_closed_modalities=_require_strict_int(
+            raw.get("min_closed_modalities", 3), "min_closed_modalities"
+        ),
     )
 
 
@@ -306,7 +396,7 @@ def _check_orientation_and_binding(scout: CalibratedScoutSpec) -> bool:
             "authoritative_entry_sources": [{"ref": "alpha/entry.md", "sha256": "a" * 64}],
             "attention_recipe": "read-entry",
             "composition_mode_hint": "mode_1_single_agent_composed_orientation",
-            "required_before_commit": True,
+            "required_before_commit": "node-orientation-receipt/1",
         }
     )
     receipt = validate_orientation_receipt(
@@ -691,6 +781,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
         return _dispatch(args)
-    except (DomainSdkError, ValueError, KeyError, TypeError, OSError) as exc:
+    except (
+        DomainSdkError,
+        ValueError,
+        KeyError,
+        TypeError,
+        OSError,
+        OverflowError,
+        RecursionError,
+    ) as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 2

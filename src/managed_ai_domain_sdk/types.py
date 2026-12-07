@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sys
 from collections.abc import Mapping
@@ -22,8 +23,12 @@ SELF_CHECK_SCHEMA = "domain-sdk-self-check/1"
 
 DOMAIN_FORMAT = "managed-ai-domain/1"
 CATALOGUE_FORMAT = "managed-ai-source-catalogue/1"
+# Coordination-layer orientation wire schema IDs (also aliased under COORD_* for clarity;
+# managed-ai-node uses the NODE_* wire IDs below).
 CLUSTER_ORIENTATION_CUE_SCHEMA = "cluster-orientation-cue/1"
 ORIENTATION_RECEIPT_SCHEMA = "orientation-receipt/1"
+COORD_CLUSTER_ORIENTATION_CUE_SCHEMA = CLUSTER_ORIENTATION_CUE_SCHEMA
+COORD_ORIENTATION_RECEIPT_SCHEMA = ORIENTATION_RECEIPT_SCHEMA
 NODE_CLUSTER_ORIENTATION_CUE_SCHEMA = "node-cluster-orientation-cue/1"
 NODE_ORIENTATION_RECEIPT_SCHEMA = "node-orientation-receipt/1"
 SENSOR_REGISTRY_FORMAT = "sensor-registry/1"
@@ -152,6 +157,13 @@ def _reject_non_finite(token: str) -> Any:
     raise DomainSdkError(f"non-finite JSON constant not allowed: {token!r}")
 
 
+def _parse_finite_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise DomainSdkError(f"non-finite JSON number not allowed: {token!r}")
+    return value
+
+
 def strict_json_loads(
     raw: bytes | str,
     *,
@@ -171,9 +183,12 @@ def strict_json_loads(
             text,
             object_pairs_hook=_unique_object_pairs,
             parse_constant=_reject_non_finite,
+            parse_float=_parse_finite_float,
         )
     except json.JSONDecodeError as exc:
         raise DomainSdkError(f"{label}: invalid JSON ({exc})") from exc
+    except RecursionError as exc:
+        raise DomainSdkError(f"{label}: JSON nesting too deep") from exc
     if require_object and not isinstance(parsed, dict):
         raise DomainSdkError(f"{label}: expected a top-level JSON object")
     return parsed
