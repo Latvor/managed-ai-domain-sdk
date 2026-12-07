@@ -93,7 +93,7 @@ def _build_synthetic_domain(
 
 def _valid_cue() -> dict[str, object]:
     return {
-        "schema": "cluster-orientation-cue/1",
+        "schema": "node-cluster-orientation-cue/1",
         "crossing_level": "implicit-domain",
         "from_clusters": ["domain:writing"],
         "entered_cluster": "domain:products",
@@ -108,7 +108,7 @@ def _valid_cue() -> dict[str, object]:
 
 def _valid_receipt() -> dict[str, object]:
     return {
-        "schema": "orientation-receipt/1",
+        "schema": "node-orientation-receipt/1",
         "oriented_clusters": ["domain:products"],
         "crossed_clusters": ["domain:writing", "domain:products"],
         "entry_sources_read": [
@@ -180,7 +180,13 @@ def test_strict_json_rejects_duplicates_and_non_finite() -> None:
 def test_orientation_cue_validation_positive_and_negative() -> None:
     ok = validate_orientation_cue(_valid_cue())
     assert ok["valid"] is True
+    assert ok["schema"] == "node-cluster-orientation-cue/1"
     assert ok["entered_cluster"] == "domain:products"
+
+    # Coordination-layer schema ID must fail closed against node cue validator
+    coord_schema_cue = {**_valid_cue(), "schema": "cluster-orientation-cue/1"}
+    with pytest.raises(DomainSdkError, match="node-cluster-orientation-cue/1"):
+        validate_orientation_cue(coord_schema_cue)
 
     bad_extra = {**_valid_cue(), "extra": 1}
     with pytest.raises(DomainSdkError, match="unexpected cue keys"):
@@ -205,7 +211,13 @@ def test_orientation_cue_validation_positive_and_negative() -> None:
 def test_orientation_receipt_validation_positive_and_negative() -> None:
     ok = validate_orientation_receipt(_valid_receipt())
     assert ok["valid"] is True
+    assert ok["schema"] == "node-orientation-receipt/1"
     assert ok["seam_count"] == 1
+
+    # Coordination-layer schema ID must fail closed against node receipt validator
+    coord_schema_receipt = {**_valid_receipt(), "schema": "orientation-receipt/1"}
+    with pytest.raises(DomainSdkError, match="node-orientation-receipt/1"):
+        validate_orientation_receipt(coord_schema_receipt)
 
     bad_missing = copy.deepcopy(_valid_receipt())
     del bad_missing["prior_override_check"]

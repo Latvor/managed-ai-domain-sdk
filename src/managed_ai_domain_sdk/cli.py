@@ -40,8 +40,8 @@ from .attention import (
     compute_compounding_cost,
 )
 from .coverage import (
-    CoverageTarget,
     CoverageBatchPolicy,
+    CoverageTarget,
     chunk_blob,
     compute_coverage_meters,
     plan_incremental_coverage,
@@ -297,7 +297,7 @@ def _check_attention_and_cost() -> bool:
 def _check_orientation_and_binding(scout: CalibratedScoutSpec) -> bool:
     cue = validate_orientation_cue(
         {
-            "schema": "cluster-orientation-cue/1",
+            "schema": "node-cluster-orientation-cue/1",
             "crossing_level": "implicit-domain",
             "from_clusters": ["domain:beta"],
             "entered_cluster": "domain:alpha",
@@ -311,7 +311,7 @@ def _check_orientation_and_binding(scout: CalibratedScoutSpec) -> bool:
     )
     receipt = validate_orientation_receipt(
         {
-            "schema": "orientation-receipt/1",
+            "schema": "node-orientation-receipt/1",
             "oriented_clusters": ["domain:alpha"],
             "crossed_clusters": ["domain:beta", "domain:alpha"],
             "entry_sources_read": [

@@ -24,6 +24,8 @@ DOMAIN_FORMAT = "managed-ai-domain/1"
 CATALOGUE_FORMAT = "managed-ai-source-catalogue/1"
 CLUSTER_ORIENTATION_CUE_SCHEMA = "cluster-orientation-cue/1"
 ORIENTATION_RECEIPT_SCHEMA = "orientation-receipt/1"
+NODE_CLUSTER_ORIENTATION_CUE_SCHEMA = "node-cluster-orientation-cue/1"
+NODE_ORIENTATION_RECEIPT_SCHEMA = "node-orientation-receipt/1"
 SENSOR_REGISTRY_FORMAT = "sensor-registry/1"
 
 DEFAULT_MAX_CHUNK_BYTES = 12288

@@ -9,10 +9,10 @@ from typing import Any
 
 from .types import (
     CATALOGUE_FORMAT,
-    CLUSTER_ORIENTATION_CUE_SCHEMA,
     DOMAIN_FORMAT,
     MANIFEST_AUDIT_SCHEMA,
-    ORIENTATION_RECEIPT_SCHEMA,
+    NODE_CLUSTER_ORIENTATION_CUE_SCHEMA,
+    NODE_ORIENTATION_RECEIPT_SCHEMA,
     DomainSdkError,
     require,
     seal_document,
@@ -263,15 +263,15 @@ def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
 
 
 def validate_orientation_cue(doc: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate a `cluster-orientation-cue/1` payload aligned with managed-ai-node."""
+    """Validate a `node-cluster-orientation-cue/1` payload aligned with managed-ai-node."""
     require(isinstance(doc, Mapping), "cue must be a JSON object")
     unknown = set(doc.keys()) - _CUE_KEYS
     missing = _CUE_KEYS - set(doc.keys())
     require(not unknown, f"unexpected cue keys: {sorted(unknown)}")
     require(not missing, f"missing cue keys: {sorted(missing)}")
     require(
-        doc["schema"] == CLUSTER_ORIENTATION_CUE_SCHEMA,
-        f"cue schema must be {CLUSTER_ORIENTATION_CUE_SCHEMA!r}",
+        doc["schema"] == NODE_CLUSTER_ORIENTATION_CUE_SCHEMA,
+        f"cue schema must be {NODE_CLUSTER_ORIENTATION_CUE_SCHEMA!r}",
     )
     require(
         doc["crossing_level"] in _VALID_CROSSING_LEVELS,
@@ -313,21 +313,21 @@ def validate_orientation_cue(doc: Mapping[str, Any]) -> dict[str, Any]:
         "crossing_level": doc["crossing_level"],
         "entered_cluster": entered,
         "entry_source_count": len(refs),
-        "schema": CLUSTER_ORIENTATION_CUE_SCHEMA,
+        "schema": NODE_CLUSTER_ORIENTATION_CUE_SCHEMA,
         "valid": True,
     }
 
 
 def validate_orientation_receipt(doc: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate an `orientation-receipt/1` payload aligned with managed-ai-node."""
+    """Validate a `node-orientation-receipt/1` payload aligned with managed-ai-node."""
     require(isinstance(doc, Mapping), "receipt must be a JSON object")
     unknown = set(doc.keys()) - _RECEIPT_KEYS
     missing = _RECEIPT_KEYS - set(doc.keys())
     require(not unknown, f"unexpected receipt keys: {sorted(unknown)}")
     require(not missing, f"missing receipt keys: {sorted(missing)}")
     require(
-        doc["schema"] == ORIENTATION_RECEIPT_SCHEMA,
-        f"receipt schema must be {ORIENTATION_RECEIPT_SCHEMA!r}",
+        doc["schema"] == NODE_ORIENTATION_RECEIPT_SCHEMA,
+        f"receipt schema must be {NODE_ORIENTATION_RECEIPT_SCHEMA!r}",
     )
     for field in ("oriented_clusters", "crossed_clusters"):
         vals = doc[field]
@@ -376,7 +376,7 @@ def validate_orientation_receipt(doc: Mapping[str, Any]) -> dict[str, Any]:
         "crossed_count": len(doc["crossed_clusters"]),
         "entry_sources_read_count": len(reads),
         "oriented_count": len(doc["oriented_clusters"]),
-        "schema": ORIENTATION_RECEIPT_SCHEMA,
+        "schema": NODE_ORIENTATION_RECEIPT_SCHEMA,
         "seam_count": len(seams),
         "valid": True,
     }

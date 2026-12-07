@@ -25,7 +25,7 @@ Every domain-facing capability lives in one focused, acyclic module over the pur
 | Module | Contract / Schema | Responsibility |
 | --- | --- | --- |
 | `types.py` | Core schemas & strict JSON | Immutable dataclasses, strict duplicate-key & finite-JSON parsing, canonical SHA-256 sealing. |
-| `manifest.py` | `managed-ai-domain/1`, `cluster-orientation-cue/1`, `orientation-receipt/1` | Verifies `domain.json` + `catalogue.json` byte/SHA-256 pins, `entry_sources` and 2nd-hop practice pointers, orientation cues/receipts, and domain upgrade readiness. |
+| `manifest.py` | `managed-ai-domain/1`, `node-cluster-orientation-cue/1`, `node-orientation-receipt/1` | Verifies `domain.json` + `catalogue.json` byte/SHA-256 pins, `entry_sources` and 2nd-hop practice pointers, node orientation cues/receipts, and domain upgrade readiness. |
 | `lifecycle.py` | `domain-sdk-lifecycle/1` | Enforces the 4-stage continuous graph-coupled lifecycle (`ingest -> probe-and-enrich -> predict-and-recompose -> validate-and-settle`), focused single-dimension lenses (`<= 10` axes), Compass branch-and-rejoin routing on overlap, and single-owner `A ⊕ B` seam contracts. |
 | `coverage.py` | `domain-sdk-coverage/1` | Domain-neutral incremental $O(\Delta)$ coverage framing: content-addressed keys, `> 12 KB` No-Middle-Truncation contiguous chunking, caller-supplied `CoverageBatchPolicy`, neutral observer specs without model bans or hardcoded tiers, and the 5 universal coverage meters. |
 | `attention.py` | `domain-sdk-attention/1` | Strictly separate orthogonal `(R_known, U_graph)` attention queues, domain-agnostic Jaccard peer-group sibling-symmetry incidence matrix, generic `T -> T` field/claim conservation auditor, and end-to-end compounding cost-flow (`f_daily * cost_step`). |
