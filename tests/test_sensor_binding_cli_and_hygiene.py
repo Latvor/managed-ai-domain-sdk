@@ -354,3 +354,18 @@ def test_normalized_sensor_batch_requires_enrolled_translation():
     assert normalized['valid']
     with pytest.raises(DomainSdkError):
         validate_sensor_binding(legacy, translate_legacy=lambda supplied: {'limit': True, 'default_size':1})
+
+
+def test_proprietary_license_file_and_pyproject_metadata() -> None:
+    import tomllib
+
+    license_path = REPO_ROOT / "LICENSE"
+    assert license_path.is_file(), "LICENSE file is missing"
+    license_text = license_path.read_text(encoding="utf-8")
+    assert "PROPRIETARY LICENSE" in license_text
+    assert "All rights reserved." in license_text
+
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject["project"]
+    assert project["license"] == "LicenseRef-Proprietary"
+    assert project["license-files"] == ["LICENSE"]
