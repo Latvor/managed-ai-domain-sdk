@@ -331,6 +331,21 @@ def test_occurrences_from_one_root_count_once() -> None:
     assert verdict.reasons == (ma.REASON_TOO_FEW_ROOTS,)
 
 
+def test_relabelled_copy_of_one_witnessed_origin_counts_once() -> None:
+    # A duplicate relabelled as a new root carries the same witnessed anchors. Counting it
+    # as a second success would let recurrence alone promote an always-reuse rule.
+    original = _occurrence("opp-1", "root-a")
+    copy = replace(original, opportunity_id="opp-1-copy", independent_root="root-copy")
+    duplicated = _certificate(occurrences=(original, copy))
+    assert duplicated.independent_roots() == frozenset({"root-a"})
+    verdict = evaluate_certificate(duplicated)
+    assert verdict.status == UNKNOWN
+    assert verdict.reasons == (ma.REASON_TOO_FEW_ROOTS,)
+
+    distinct = _certificate(occurrences=(original, copy, _occurrence("opp-3", "root-b")))
+    assert evaluate_certificate(distinct).status == CERTIFIED
+
+
 def test_relation_whose_removal_keeps_the_prediction_is_not_necessary() -> None:
     obs = _observation(ablated_outcomes={
         "e1": "outcome_one_effect", "e2": "outcome_two_effects", "e3": "outcome_one_effect",
@@ -585,6 +600,28 @@ def test_always_abstaining_fails() -> None:
     assert metrics["decisions_per_opportunity"]["status"] == FAIL
     assert metrics["wrong_per_call"]["status"] == UNKNOWN
     assert report.domain_status["domain-a"] == FAIL
+
+
+@pytest.mark.parametrize(
+    ("one_class", "metric"),
+    [
+        ({"family_occurrences": 0, "family_hits": 0}, "family_recall"),
+        ({"null_n": 0, "null_false_calls": 0}, "null_false_call_rate"),
+    ],
+    ids=["negative-only", "positive-only"],
+)
+def test_one_class_natural_ledger_cannot_qualify(one_class: dict[str, int], metric: str) -> None:
+    # On negative-only natural outcomes an always-reject rule ties on accuracy; on
+    # positive-only outcomes no false-call rate is measured. Neither ledger can qualify.
+    report = qualify(
+        _gate(claimed_domains=("domain-a",)),
+        [_record("domain-a", w, **one_class) for w in ("w1", "w2")],
+    )
+    metrics = report.slices["domain-a/w1"]["metrics"]
+    assert metrics[metric]["status"] == UNKNOWN
+    assert all(entry["status"] == PASS for name, entry in metrics.items() if name != metric)
+    assert report.domain_status["domain-a"] == UNKNOWN
+    assert report.qualified_domains == ()
 
 
 def test_pass_in_another_regime_cannot_excuse_the_claimed_regime() -> None:
