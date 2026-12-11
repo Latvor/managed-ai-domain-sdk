@@ -338,6 +338,9 @@ def test_architectural_hygiene_stdlib_zero_cycles_no_window_and_tenant_agnostic(
     drive_re = re.compile(r"\b[CD]:[/\\]", re.IGNORECASE)
     for path in [*prod_files, REPO_ROOT / "README.md", REPO_ROOT / "pyproject.toml"]:
         text = path.read_text(encoding="utf-8")
+        if path == REPO_ROOT / "pyproject.toml":
+            # The distribution publisher's name is required package metadata.
+            text = text.replace('\nauthors = [{ name = "Oulipoly LLC" }]\n', "\n", 1)
         assert tenant_re.search(text) is None, f"tenant name in {path.name}"
         assert drive_re.search(text) is None, f"host drive path in {path.name}"
 
