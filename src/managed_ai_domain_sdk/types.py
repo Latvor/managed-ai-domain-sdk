@@ -164,13 +164,36 @@ def _parse_finite_float(token: str) -> float:
     return value
 
 
+# Deepest array/object nesting strict_json_loads accepts on every interpreter, whatever its
+# recursion settings. A top-level container is depth 1; a scalar root is depth 0.
+_MAX_JSON_NESTING = 256
+_JSON_CONTAINERS = (dict, list)
+
+
+def _json_nesting_exceeds(value: Any, limit: int) -> bool:
+    """True when decoded arrays/objects nest deeper than ``limit``, walked level by level."""
+    level: list[Any] = [value] if isinstance(value, _JSON_CONTAINERS) else []
+    depth = 0
+    while level:
+        depth += 1
+        if depth > limit:
+            return True
+        level = [
+            child
+            for item in level
+            for child in (item.values() if isinstance(item, dict) else item)
+            if isinstance(child, _JSON_CONTAINERS)
+        ]
+    return False
+
+
 def strict_json_loads(
     raw: bytes | str,
     *,
     label: str = "JSON",
     require_object: bool = True,
 ) -> Any:
-    """Decode strict UTF-8 JSON refusing duplicate keys and NaN/Infinity."""
+    """Decode strict UTF-8 JSON refusing duplicate keys, NaN/Infinity and deep nesting."""
     if isinstance(raw, bytes):
         try:
             text = raw.decode("utf-8")
@@ -189,6 +212,8 @@ def strict_json_loads(
         raise DomainSdkError(f"{label}: invalid JSON ({exc})") from exc
     except RecursionError as exc:
         raise DomainSdkError(f"{label}: JSON nesting too deep") from exc
+    if _json_nesting_exceeds(parsed, _MAX_JSON_NESTING):
+        raise DomainSdkError(f"{label}: JSON nesting too deep")
     if require_object and not isinstance(parsed, dict):
         raise DomainSdkError(f"{label}: expected a top-level JSON object")
     return parsed
