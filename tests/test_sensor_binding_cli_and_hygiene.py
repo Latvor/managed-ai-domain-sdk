@@ -359,16 +359,53 @@ def test_normalized_sensor_batch_requires_enrolled_translation():
         validate_sensor_binding(legacy, translate_legacy=lambda supplied: {'limit': True, 'default_size':1})
 
 
-def test_proprietary_license_file_and_pyproject_metadata() -> None:
+MIT_LICENSE_TEXT = """\
+MIT License
+
+Copyright (c) 2026 Oulipoly LLC
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+and associated documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
+
+
+def test_mit_license_file_and_pyproject_metadata() -> None:
     import tomllib
 
     license_path = REPO_ROOT / "LICENSE"
     assert license_path.is_file(), "LICENSE file is missing"
     license_text = license_path.read_text(encoding="utf-8")
-    assert "PROPRIETARY LICENSE" in license_text
-    assert "All rights reserved." in license_text
+    lines = license_text.splitlines()
+    assert lines[0] == "MIT License"
+    assert lines[2] == "Copyright (c) 2026 Oulipoly LLC"
+    # Complete MIT terms (grant, notice condition, disclaimer) and nothing else; wrapping is free.
+    assert license_text.split() == MIT_LICENSE_TEXT.split()
 
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = pyproject["project"]
-    assert project["license"] == "LicenseRef-Proprietary"
+    assert project["license"] == "MIT"
     assert project["license-files"] == ["LICENSE"]
+    assert project["authors"] == [{"name": "Oulipoly LLC"}]
+    assert "Private :: Do Not Upload" in project["classifiers"]
+    # PEP 639: a License-Expression excludes "License ::" trove classifiers.
+    assert not any(c.startswith("License ::") for c in project["classifiers"])
+
+    # PEP 639 license metadata needs setuptools 77; 77.0.1 is the lowest tested floor.
+    build_system = pyproject["build-system"]
+    assert build_system["build-backend"] == "setuptools.build_meta"
+    (requirement,) = build_system["requires"]
+    floor = re.fullmatch(r"setuptools>=(\d+(?:\.\d+)*)", requirement)
+    assert floor is not None, requirement
+    assert tuple(int(part) for part in floor.group(1).split(".")) >= (77, 0, 1)
