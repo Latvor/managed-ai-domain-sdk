@@ -455,6 +455,41 @@ class PlanStepIR:
         )
 
 
+def _validate_plan_claims_and_mode(plan: PlanIR) -> None:
+    """Claims are distinct (resource_class, slot) pairs; non-single modes carry a valid pin.
+
+    A module function rather than a method, so a PlanIR subclass cannot replace these checks.
+    """
+    claims: set[tuple[str, str]] = set()
+    for item in plan.claim:
+        _refuse_unless(
+            isinstance(item, tuple)
+            and len(item) == 2
+            and all(isinstance(v, str) and v for v in item),
+            "plan",
+            "duplicate-claim",
+            "claims are (resource_class, slot) pairs",
+        )
+        _refuse_unless(item not in claims, "plan", "duplicate-claim", f"duplicate claim {item!r}")
+        claims.add(item)
+
+    if plan.mode != "single":
+        _refuse_unless(
+            plan.mode_evidence is not None,
+            "plan",
+            "mode-evidence",
+            f"mode {plan.mode!r} requires pinned mode evidence",
+        )
+    if plan.mode_evidence is not None:
+        _refuse_unless(
+            isinstance(plan.mode_evidence, ObservationPin),
+            "plan",
+            "mode-evidence",
+            "mode_evidence must be an ObservationPin",
+        )
+        plan.mode_evidence.validate()
+
+
 @dataclass(frozen=True)
 class PlanIR:
     """Canonical plan. `replay_key` is derived; when supplied it must match the derivation."""
@@ -565,36 +600,7 @@ class PlanIR:
             f"{nodes} nodes exceed the budget of {self.limits.nodes}",
         )
 
-        claims: set[tuple[str, str]] = set()
-        for item in self.claim:
-            _refuse_unless(
-                isinstance(item, tuple)
-                and len(item) == 2
-                and all(isinstance(v, str) and v for v in item),
-                "plan",
-                "duplicate-claim",
-                "claims are (resource_class, slot) pairs",
-            )
-            _refuse_unless(
-                item not in claims, "plan", "duplicate-claim", f"duplicate claim {item!r}"
-            )
-            claims.add(item)
-
-        if self.mode != "single":
-            _refuse_unless(
-                self.mode_evidence is not None,
-                "plan",
-                "mode-evidence",
-                f"mode {self.mode!r} requires pinned mode evidence",
-            )
-        if self.mode_evidence is not None:
-            _refuse_unless(
-                isinstance(self.mode_evidence, ObservationPin),
-                "plan",
-                "mode-evidence",
-                "mode_evidence must be an ObservationPin",
-            )
-            self.mode_evidence.validate()
+        _validate_plan_claims_and_mode(self)
 
         seen: set[str] = set()
         for step in self.steps:
