@@ -250,36 +250,27 @@ def compute_coverage_meters(
     return seal_document(report)
 
 
-def plan_incremental_coverage(
+@dataclass(frozen=True)
+class _ChunkAccounting:
+    """Chunk counts and the stale-chunk delta gathered across all coverage targets."""
+
+    indexed_anchors: int
+    total_chunks: int
+    fresh_chunks: int
+    empty_span_chunks: int
+    delta_items: list[dict[str, Any]]
+
+
+def _account_chunks(
     targets: Sequence[CoverageTarget],
-    cached_key_digests: Mapping[str, Any] | set[str] | frozenset[str],
+    cached_set: set[str],
     *,
     sensor_version: str,
     policy_context_sha: str,
-    domain: str,
-    scout: CalibratedScoutSpec | None = None,
-    mechanism: str = "direct",
-    batch_size: int | None = None,
-    policy: CoverageBatchPolicy | None = None,
-    max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
-    overlap_bytes: int = DEFAULT_OVERLAP_BYTES,
-    static_flags_open: int = 0,
-    stage5_hits: int = 0,
-    escalations_open: int = 0,
-    probe_evidence: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Build an O(delta) chunked coverage plan plus the 5 universal Ingestion-Done meters."""
-    norm_dom = domain.strip().lower()
-    require(isinstance(policy, CoverageBatchPolicy), "unbound coverage batch policy")
-    eff_batch = policy.default_size if batch_size is None else batch_size
-    validate_tier1_policy(domain=norm_dom, scout=scout, mechanism=mechanism,
-                          batch_size=eff_batch, policy=policy)
-    cached_set = (
-        set(cached_key_digests.keys())
-        if isinstance(cached_key_digests, Mapping)
-        else set(cached_key_digests)
-    )
-
+    max_chunk_bytes: int,
+    overlap_bytes: int,
+) -> _ChunkAccounting:
+    """Chunk every target, count fresh and empty spans, and collect the stale delta."""
     indexed_anchors = 0
     total_chunks = 0
     fresh_chunks = 0
@@ -315,27 +306,80 @@ def plan_incremental_coverage(
                         "domain": target.domain,
                     }
                 )
+    return _ChunkAccounting(
+        indexed_anchors, total_chunks, fresh_chunks, empty_span_chunks, delta_items
+    )
 
-    scout_dict = scout.to_dict() if scout is not None else None
-    batches = [
+
+def _build_batches(
+    delta_items: list[dict[str, Any]],
+    batch_size: int,
+    mechanism: str,
+    scout_dict: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Slice the stale delta into ordered batches carrying the mechanism and scout."""
+    return [
         {
-            "batch_index": idx // eff_batch,
-            "item_count": len(delta_items[idx : idx + eff_batch]),
-            "items": delta_items[idx : idx + eff_batch],
+            "batch_index": idx // batch_size,
+            "item_count": len(delta_items[idx : idx + batch_size]),
+            "items": delta_items[idx : idx + batch_size],
             "mechanism": mechanism,
             **({"scout": scout_dict} if scout_dict is not None else {}),
         }
-        for idx in range(0, len(delta_items), eff_batch)
+        for idx in range(0, len(delta_items), batch_size)
     ]
+
+
+def plan_incremental_coverage(
+    targets: Sequence[CoverageTarget],
+    cached_key_digests: Mapping[str, Any] | set[str] | frozenset[str],
+    *,
+    sensor_version: str,
+    policy_context_sha: str,
+    domain: str,
+    scout: CalibratedScoutSpec | None = None,
+    mechanism: str = "direct",
+    batch_size: int | None = None,
+    policy: CoverageBatchPolicy | None = None,
+    max_chunk_bytes: int = DEFAULT_MAX_CHUNK_BYTES,
+    overlap_bytes: int = DEFAULT_OVERLAP_BYTES,
+    static_flags_open: int = 0,
+    stage5_hits: int = 0,
+    escalations_open: int = 0,
+    probe_evidence: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build an O(delta) chunked coverage plan plus the 5 universal Ingestion-Done meters."""
+    norm_dom = domain.strip().lower()
+    require(isinstance(policy, CoverageBatchPolicy), "unbound coverage batch policy")
+    eff_batch = policy.default_size if batch_size is None else batch_size
+    validate_tier1_policy(domain=norm_dom, scout=scout, mechanism=mechanism,
+                          batch_size=eff_batch, policy=policy)
+    cached_set = (
+        set(cached_key_digests.keys())
+        if isinstance(cached_key_digests, Mapping)
+        else set(cached_key_digests)
+    )
+
+    accounting = _account_chunks(
+        targets,
+        cached_set,
+        sensor_version=sensor_version,
+        policy_context_sha=policy_context_sha,
+        max_chunk_bytes=max_chunk_bytes,
+        overlap_bytes=overlap_bytes,
+    )
+    delta_items = accounting.delta_items
+    scout_dict = scout.to_dict() if scout is not None else None
+    batches = _build_batches(delta_items, eff_batch, mechanism, scout_dict)
     meter_doc = compute_coverage_meters(
         total_anchors=len(targets),
-        indexed_anchors=indexed_anchors,
+        indexed_anchors=accounting.indexed_anchors,
         static_flags_open=static_flags_open,
         stage5_hits=stage5_hits,
-        total_chunks=total_chunks,
-        fresh_chunks=fresh_chunks,
+        total_chunks=accounting.total_chunks,
+        fresh_chunks=accounting.fresh_chunks,
         escalations_open=escalations_open,
-        empty_span_chunks=empty_span_chunks,
+        empty_span_chunks=accounting.empty_span_chunks,
         probe_evidence=probe_evidence,
     )
     policy_doc: dict[str, Any] = {
@@ -358,7 +402,7 @@ def plan_incremental_coverage(
         "schema": COVERAGE_SCHEMA,
         "sensor_layer": meter_doc["sensor_layer"],
         "totals": meter_doc["totals"],
-        "total_chunks": total_chunks,
+        "total_chunks": accounting.total_chunks,
     }
     if "incomplete_reason" in meter_doc:
         plan["incomplete_reason"] = meter_doc["incomplete_reason"]

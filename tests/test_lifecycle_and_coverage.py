@@ -588,3 +588,32 @@ def test_incremental_coverage_plans_every_admitted_overlap_on_multiline_content(
             max_chunk_bytes=64,
             overlap_bytes=64,
         )
+
+
+@pytest.mark.parametrize("with_scout", [True, False])
+def test_incremental_coverage_batches_stale_delta_in_order(with_scout: bool) -> None:
+    targets = [CoverageTarget(f"a{i}", f"body {i}\n", "code", "slice1") for i in range(5)]
+    cached = {
+        AttestationKey("a1", 0, sha256_text("body 1\n"), "slice1", "v1", "pol1").digest(),
+    }
+    scout = _calibrated_scout() if with_scout else None
+    plan = plan_incremental_coverage(
+        targets,
+        cached,
+        sensor_version="v1",
+        policy_context_sha="pol1",
+        domain="code",
+        policy=CoverageBatchPolicy(2, 2),
+        scout=scout,
+        mechanism="direct",
+        batch_size=2,
+    )
+    assert plan["delta_chunks"] == 4
+    assert [b["batch_index"] for b in plan["batches"]] == [0, 1]
+    assert [b["item_count"] for b in plan["batches"]] == [2, 2]
+    items = [i for b in plan["batches"] for i in b["items"]]
+    assert [i["attestation_key"]["anchor_id"] for i in items] == ["a0", "a2", "a3", "a4"]
+    for batch in plan["batches"]:
+        assert batch["mechanism"] == "direct"
+        assert ("scout" in batch) is with_scout
+        assert ("scout" in plan["policy"]) is with_scout
