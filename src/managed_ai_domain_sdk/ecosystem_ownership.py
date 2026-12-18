@@ -466,7 +466,7 @@ class TaskTargetRecord:
                     if isinstance(p, str) and p.strip()
                 ]
                 body_raw = "\n".join(parts)
-        require(isinstance(body_raw, str), "task body_text must be a string")
+        require(isinstance(body_raw, str), "task body must be a string")
         assert isinstance(body_raw, str)
 
         return cls(

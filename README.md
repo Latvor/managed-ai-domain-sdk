@@ -43,7 +43,7 @@ python -B -m managed_ai_domain_sdk audit-symmetry SYMMETRY_INPUT.json
 python -B -m managed_ai_domain_sdk audit-conservation CONSERVATION_INPUT.json
 python -B -m managed_ai_domain_sdk compounding-cost COST_FLOW_INPUT.json
 python -B -m managed_ai_domain_sdk coverage-meters COVERAGE_INPUT.json
-python -B -m managed_ai_domain_sdk ambiguity-frontier FRONTIER_INPUT.json
+python -B -m managed_ai_domain_sdk ambiguity-frontier INPUT.json
 ```
 
 ## Probe coverage

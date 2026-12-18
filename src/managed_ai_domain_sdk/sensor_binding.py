@@ -235,7 +235,7 @@ def observe_quantization_continuity(
 
 
 def locate_profiling_cli(anchor_dir: Path | None = None) -> Path | None:
-    """Locate sibling `profiling/trunk/profiling.py` via PROFILING_CLI or ancestor scan."""
+    """Locate the sibling profiler CLI script via PROFILING_CLI or ancestor scan."""
     from . import adapters
 
     return adapters.profiling_sensor.locate_profiling_cli(anchor_dir)

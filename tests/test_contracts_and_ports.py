@@ -59,11 +59,8 @@ VERTICAL_WORDS = frozenset({
     "business",
     "presentation",
 })
-VERTICAL_HYPHENATED = (
-    "ai-system-building",
-    "code-review-workflows",
-    "code-workflows",
-)
+VERTICAL_HYPHENATED = ("ai-system-building",)
+_WORKFLOWS_COMPOUND_RE = re.compile(r"[a-z0-9]+-workflows")
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _CAMEL_SUBTOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|\d+")
 # Frozen generation-1 inquiry wire identifiers pinned by inquiry_schema.json
@@ -108,6 +105,7 @@ def _vertical_leaks(
     for compound in VERTICAL_HYPHENATED:
         if compound in lowered:
             leaks.append(compound)
+    leaks.extend(m.group(0) for m in _WORKFLOWS_COMPOUND_RE.finditer(lowered))
     for raw in _IDENTIFIER_RE.findall(text):
         if raw in allowed_identifiers:
             continue

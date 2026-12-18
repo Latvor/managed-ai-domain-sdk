@@ -129,7 +129,7 @@ def test_profiling_delegation_rejects_empty_and_failed_results(
 def test_sibling_profiling_sensor_discovery_delegation() -> None:
     cli = locate_profiling_cli(REPO_ROOT)
     if cli is None:
-        pytest.skip("sibling profiling/trunk/profiling.py not present")
+        pytest.skip("sibling profiler CLI script not present")
     res = invoke_profiling_sensor_discovery("self-check", profiling_cli=cli)
     assert res["all_passed"] is True
 

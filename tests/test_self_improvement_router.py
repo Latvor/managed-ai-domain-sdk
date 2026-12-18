@@ -649,7 +649,7 @@ def test_module_is_pure_and_domain_neutral() -> None:
     assert imported <= {"__future__", "math", "collections", "dataclasses", "typing"}
     vertical = re.compile(
         r"\b(products?|writing|research|media|business|presentation|ai-system-building|"
-        r"code-review-workflows|code-workflows)\b",
+        r"[a-z0-9]+-workflows)\b",
         re.IGNORECASE,
     )
     assert vertical.search(text) is None

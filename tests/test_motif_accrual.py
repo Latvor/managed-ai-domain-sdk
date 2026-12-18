@@ -53,7 +53,7 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.nam
 
 VERTICAL_RE = re.compile(
     r"\b(products?|writing|research|media|business|presentation|ai-system-building|"
-    r"code-review-workflows|code-workflows|manuscript|model3d)\b",
+    r"[a-z0-9]+-workflows|manuscript|model3d)\b",
     re.IGNORECASE,
 )
 MODEL_RE = re.compile(

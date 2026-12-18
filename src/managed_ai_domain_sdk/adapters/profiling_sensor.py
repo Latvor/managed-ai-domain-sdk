@@ -28,7 +28,7 @@ _DEFAULT_ANCHOR = Path(__file__).resolve().parents[3]
 
 
 def locate_profiling_cli(anchor_dir: Path | None = None) -> Path | None:
-    """Locate sibling `profiling/trunk/profiling.py` via PROFILING_CLI or ancestor scan."""
+    """Locate the sibling profiler CLI script via PROFILING_CLI or ancestor scan."""
     env_cli = os.environ.get("PROFILING_CLI")
     if env_cli:
         cand = Path(env_cli).expanduser()

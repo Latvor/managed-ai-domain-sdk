@@ -1170,7 +1170,7 @@ def test_ecosystem_ownership_strict_admission_eo1_determinism_and_registry_pin()
     legacy = RepoOwnershipDescriptor("route", registered=True, role=OwnershipRole.legacy_frozen)
     env_open = TaskTargetRecord.from_mapping(
         {
-            "id": "task-live-1",
+            "id": "env-open",
             "kind": "cw-task",
             "content": {
                 "state": "open",
@@ -1181,7 +1181,7 @@ def test_ecosystem_ownership_strict_admission_eo1_determinism_and_registry_pin()
     )
     env_done = TaskTargetRecord.from_mapping(
         {
-            "id": "task-live-2",
+            "id": "env-done",
             "kind": "cw-task",
             "content": {"state": "open", "effective_state": "done", "tags": ["repo:route"]},
         }

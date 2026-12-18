@@ -319,7 +319,7 @@ def validate_domain_manifest(repo_root: Path) -> dict[str, Any]:
 
 
 def validate_orientation_cue(doc: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate a `node-cluster-orientation-cue/1` payload aligned with managed-ai-node."""
+    """Validate a `node-cluster-orientation-cue/1` payload aligned with the node component."""
     require(isinstance(doc, Mapping), "cue must be a JSON object")
     schema = doc.get("schema")
     if schema == COORD_CLUSTER_ORIENTATION_CUE_SCHEMA or (set(doc.keys()) & _COORD_CUE_KEYS):
@@ -394,7 +394,7 @@ def validate_orientation_cue(doc: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def validate_orientation_receipt(doc: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate a `node-orientation-receipt/1` payload aligned with managed-ai-node."""
+    """Validate a `node-orientation-receipt/1` payload aligned with the node component."""
     require(isinstance(doc, Mapping), "receipt must be a JSON object")
     schema = doc.get("schema")
     if schema == COORD_ORIENTATION_RECEIPT_SCHEMA or (set(doc.keys()) & _COORD_RECEIPT_KEYS):

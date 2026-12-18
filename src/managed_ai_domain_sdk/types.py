@@ -24,7 +24,7 @@ SELF_CHECK_SCHEMA = "domain-sdk-self-check/1"
 DOMAIN_FORMAT = "managed-ai-domain/1"
 CATALOGUE_FORMAT = "managed-ai-source-catalogue/1"
 # Coordination-layer orientation wire schema IDs (also aliased under COORD_* for clarity;
-# managed-ai-node uses the NODE_* wire IDs below).
+# the node component uses the NODE_* wire IDs below).
 CLUSTER_ORIENTATION_CUE_SCHEMA = "cluster-orientation-cue/1"
 ORIENTATION_RECEIPT_SCHEMA = "orientation-receipt/1"
 COORD_CLUSTER_ORIENTATION_CUE_SCHEMA = CLUSTER_ORIENTATION_CUE_SCHEMA
