@@ -473,18 +473,42 @@ def _check_orientation(prepared: PrepareTurn, ack: AnchorAck,
             receipt.get('schema') == COORD_ORIENTATION_RECEIPT_SCHEMA and
             receipt.get('cue_digest') == cue.get('cue_digest') == proof.accepted_cue_digest,
             'wrong native receipt or cue')
-    require(set(receipt) == {'schema', 'cue_digest', 'oriented_clusters', 'consulted_sources',
-                            'prior_defaults_overridden', 'seam_ownership'}, 'not the native receipt')
+    required = {'schema', 'cue_digest', 'oriented_clusters', 'consulted_sources',
+                'prior_defaults_overridden', 'seam_ownership'}
+    optional = {'seam_precedence', 'consulted_source_pins'}
+    require(required <= set(receipt) <= required | optional, 'not the native receipt')
     for key in ('oriented_clusters', 'consulted_sources', 'prior_defaults_overridden'):
         require(isinstance(receipt[key], list) and all(isinstance(x, str) for x in receipt[key]),
+                'invalid native receipt field')
+    precedence = receipt.get('seam_precedence', [])
+    if 'seam_precedence' in receipt:
+        require(isinstance(precedence, list) and bool(precedence) and
+                all(isinstance(x, str) for x in precedence), 'invalid native receipt field')
+    pins = receipt.get('consulted_source_pins', {})
+    if 'consulted_source_pins' in receipt:
+        require(isinstance(pins, dict) and bool(pins) and
+                all(isinstance(k, str) and isinstance(v, dict) for k, v in pins.items()),
                 'invalid native receipt field')
     entered = cue.get('entered_clusters')
     require(isinstance(entered, list) and bool(entered) and set(entered) <= set(receipt['oriented_clusters']),
             'crossed clusters omitted')
-    consulted = [src.lower() for src in receipt['consulted_sources'] if src.strip()]
+    consulted = set(receipt['consulted_sources'])
+
+    def matches_source(source: Mapping[str, Any]) -> bool:
+        # Only cue refs are raw. A second trim on a receipt ref could lose a leading space.
+        ref = source['ref'].strip().replace('\\', '/')
+        while ref.startswith('./'):
+            ref = ref[2:]
+        ref = ref.lower()
+        if ref not in consulted:
+            return False
+        pin = pins.get(ref, {})
+        return all(source.get(key) is None or pin.get(key) == source[key]
+                   for key in ('sha256', 'bytes'))
+
     for cluster in entered:
         sources = cue['entry_sources'].get(cluster, [])
-        require(not sources or any(ref['ref'].lower() in src for ref in sources for src in consulted),
+        require(not sources or any(matches_source(source) for source in sources),
                 'declared entry source omitted')
     seam = cue.get('seam_contract')
     ownership = receipt['seam_ownership']
@@ -492,6 +516,13 @@ def _check_orientation(prepared: PrepareTurn, ack: AnchorAck,
     if seam is not None and seam.get('requires_seam_ownership'):
         require(all(isinstance(ownership.get(c), str) and ownership[c].strip()
                     for c in seam['participating_clusters']), 'seam owner missing')
+    if seam is not None:
+        require(seam.get('conflict_rule') == 'explicit_precedence_required',
+                'unknown seam conflict_rule')
+        participants = seam['participating_clusters']
+        order = [c.strip() for c in precedence if c.strip()]
+        require(len(order) == len(participants) and set(order) == set(participants),
+                'seam precedence missing')
 
 
 def check_recue(prepared: PrepareTurn, admission: TurnAdmission, ack: AnchorAck, *,
