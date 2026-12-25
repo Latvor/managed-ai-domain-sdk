@@ -906,6 +906,30 @@ def test_select_compiler_refuses_mixed_unregistered_and_stale() -> None:
     assert pinned.edition == "e2"
 
 
+class _BackendEqualById(_Backend):
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Backend) and self.backend_id == other.backend_id
+
+
+def test_compiler_pin_requires_coverage_by_the_pinned_edition() -> None:
+    registry = ports.ProviderRegistry()
+    registry.register_compiler(_BackendEqualById("graph-backend/1", "e1", frozenset({"graph."})))
+    registry.register_compiler(_BackendEqualById("graph-backend/1", "e2", frozenset({"tool:"})))
+
+    assert (
+        _refusal(lambda: registry.select_compiler(_plan(), compiler_ref="graph-backend/1@e2"))
+        == "mixed-backend"
+    )
+
+
+def test_compiler_pin_disambiguates_equal_covering_editions() -> None:
+    other = _BackendEqualById("graph-backend/1", "e1", frozenset({"graph."}))
+    pinned = _BackendEqualById("graph-backend/1", "e2", frozenset({"graph."}))
+
+    chosen = ports.select_compiler(_plan(), [other, pinned], compiler_ref="graph-backend/1@e2")
+    assert chosen is pinned
+
+
 def test_registry_rejects_overlapping_families_and_non_ports() -> None:
     registry = _registry()
     with pytest.raises(DomainSdkError, match="already owned"):

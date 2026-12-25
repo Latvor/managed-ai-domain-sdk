@@ -85,7 +85,7 @@ def select_compiler(
                 "adapter-edition",
                 f"backend {backend_id!r} edition {edition!r} is not registered; have {have}",
             )
-        covering = [compiler for compiler in covering if compiler in pinned]
+        covering = [compiler for compiler in pinned if families <= compiler.families]
         if not covering:
             raise PlanRefused(
                 "plan",
