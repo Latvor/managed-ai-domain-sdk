@@ -418,13 +418,25 @@ def test_validate_binding_domain_id_sdk_spec_capabilities_and_depth(tmp_path: Pa
     assert too_new["passed"] is False
     assert any("requires sdk >=" in e for e in too_new["errors"])
 
-    # PublicationIntent target membership enforced against binding publish.targets
+    # A declared target is valid only for the domain that declared it.
     summary = validate_binding_document(binding)
     good_intent = PublicationIntent("alpha", _sha("v"), "alpha-record", _sha("p"))
     assert good_intent.validate_against_binding(summary) is good_intent
     bad_intent = PublicationIntent("alpha", _sha("v"), "undeclared-target", _sha("p"))
     with pytest.raises(DomainSdkError, match="not declared in publish.targets"):
         bad_intent.validate_against_binding(summary)
+
+    foreign_intent = replace(good_intent, domain_id="beta")
+    with pytest.raises(DomainSdkError, match="'beta' does not match binding domain 'alpha'"):
+        foreign_intent.validate_against_binding(summary)
+
+    for invalid in ({"ports": summary["ports"]}, {**summary, "domain": 7}):
+        with pytest.raises(DomainSdkError, match="binding summary requires a domain"):
+            good_intent.validate_against_binding(invalid)
+
+    unsupported = {**binding, "ports": {**binding["ports"], "publish": {"status": "unsupported"}}}
+    with pytest.raises(DomainSdkError, match="supported publish port"):
+        good_intent.validate_against_binding(validate_binding_document(unsupported))
 
 
 def test_envelope_strict_types_loop_control_bounds_schema_pin_and_lifecycle_seams() -> None:

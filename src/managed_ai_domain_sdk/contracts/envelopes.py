@@ -181,6 +181,12 @@ class PublicationIntent:
             "binding publish port does not declare publish.targets",
         )
         assert isinstance(targets, list | tuple)
+        domain = binding_summary.get("domain")
+        require(isinstance(domain, str), "binding summary requires a domain string")
+        require(
+            self.domain_id == domain,
+            f"publication domain_id {self.domain_id!r} does not match binding domain {domain!r}",
+        )
         return self.validate(allowed_targets=targets)
 
     def to_dict(self) -> dict[str, Any]:
