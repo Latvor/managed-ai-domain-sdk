@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from .growth_bounds import (
@@ -16,6 +17,7 @@ from .growth_bounds import (
     compute_growth_multiplier,
     cost_flow_growth_class,
 )
+from .inquiry_codec import _utc
 from .inquiry_wire import (GraphRefV2, PrepareTurn, TurnAdmission, AnchorAck, AttentionEvent)
 from .types import (
     ATTENTION_SCHEMA,
@@ -445,13 +447,24 @@ class AttentionConvention:
     priorities: frozenset[str] = frozenset({'P0', 'P1', 'P2', 'P3'})
 
 
+def _utc_order_key(value: str) -> tuple[str, Decimal]:
+    require(isinstance(value, str) and _utc(value), "expected UTC timestamp")
+    # Compare fixed-width UTC seconds and exact fractions, even beyond microseconds.
+    second, _, fraction = value.removesuffix("Z").partition(".")
+    return second, Decimal("0." + fraction)
+
+
 def check_attention_event(event: AttentionEvent, *, convention: AttentionConvention) -> None:
     require(event['convention_ref'] == convention.ref, 'wrong attention convention')
     require(event['priority'] in convention.priorities, 'unknown priority')
     require(set(event['protected_roles']) <= convention.allowed_roles, 'unknown protected role')
     require(len(set(event['protected_roles'])) == len(event['protected_roles']), 'duplicate role')
-    if event['latest_safe_wake'] is not None:
-        require(event['first_due_at'] <= event['latest_safe_wake'], 'wake precedes first due')
+    wake = event['latest_safe_wake']
+    if wake is not None:
+        require(
+            _utc_order_key(event['first_due_at']) <= _utc_order_key(wake),
+            'wake precedes first due',
+        )
 
 
 def _check_orientation(prepared: PrepareTurn, ack: AnchorAck,
