@@ -1,6 +1,8 @@
 """Command-line interface for managed-ai-domain-sdk (`python -m managed_ai_domain_sdk`).
 
 Subcommands:
+    pack-domain REPO_DIR DESTINATION --commit HASH
+    verify-pack DIRECTORY
     validate-domain REPO_DIR [--out FILE]
     audit-symmetry INPUT.json [--out FILE]
     audit-conservation INPUT.json [--out FILE]
@@ -66,6 +68,7 @@ from .manifest import (
     validate_orientation_cue,
     validate_orientation_receipt,
 )
+from .pack import read_domain_pack, write_domain_pack
 from .sensor_binding import validate_sensor_binding
 from .types import (
     SELF_CHECK_SCHEMA,
@@ -663,6 +666,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    pack = sub.add_parser("pack-domain", help="build a hash-pinned domain-pack/1")
+    pack.add_argument("repo_dir")
+    pack.add_argument("destination", help="new pack directory")
+    pack.add_argument("--commit", required=True, help="full source Git commit hash")
+    verify = sub.add_parser("verify-pack", help="verify a domain-pack/1 directory")
+    verify.add_argument("directory")
+
     p_dom = sub.add_parser(
         "validate-domain", help="validate domain.json, catalogue.json pins, and readiness"
     )
@@ -736,6 +746,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _dispatch(args: argparse.Namespace) -> int:
+    if args.command == "pack-domain":
+        _emit(write_domain_pack(Path(args.repo_dir), args.commit, Path(args.destination)), None)
+        return 0
+    if args.command == "verify-pack":
+        files = read_domain_pack(Path(args.directory))
+        _emit(strict_json_loads(files["pack.json"]), None)
+        return 0
     if args.command == "validate-domain":
         doc = validate_domain_manifest(Path(args.repo_dir))
         _emit(doc, args.out)
