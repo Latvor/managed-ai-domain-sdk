@@ -1,7 +1,7 @@
 """Structural checks for a Graph-Flow promotion declaration.
 
-The runtime owns compilation of bounded Rust regular expressions and evaluation
-against the issuing graph. Packaging never executes a declared predicate.
+The runtime compiles bounded regular expressions and WebAssembly modules,
+checks export signatures and evaluates predicates against the issuing graph.
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ def _pointer(path: Any) -> None:
     )
 
 
-def validate_signals(raw: bytes) -> None:
-    """Check the active head, witness selectors and shared evaluator budgets."""
+def validate_signals(raw: bytes) -> bool:
+    """Validate the declaration and return whether it needs a WebAssembly module."""
     require(len(raw) <= 128 * 1024, "signal declaration exceeds 128 KiB")
     doc = strict_json_loads(raw, label="graph-flow-signals.json")
     require(
@@ -55,10 +55,10 @@ def validate_signals(raw: bytes) -> None:
     signals = binding["signals"]
     require(isinstance(signals, list) and 1 <= len(signals) <= 128, "expected 1..128 signals")
     ids: set[str] = set()
-    nodes = patterns = 0
+    nodes = patterns = wasm = 0
 
     def check(expr: Any, depth: int) -> None:
-        nonlocal nodes, patterns
+        nonlocal nodes, patterns, wasm
         nodes += 1
         require(nodes <= 512 and depth <= 16, "signal evaluator budget exceeded")
         require(isinstance(expr, dict) and len(expr) == 1, "expected one evaluator")
@@ -67,12 +67,19 @@ def validate_signals(raw: bytes) -> None:
             require(isinstance(arg, list) and 1 <= len(arg) <= 64, "invalid signal operands")
             for child in arg:
                 check(child, depth + 1)
-        elif op == "not":
+        elif op in ("not", "graph_health_labels", "secret_shape_count"):
             check(arg, depth + 1)
         elif op == "at":
             require(isinstance(arg, dict) and arg.keys() == {"path", "evaluator"}, "invalid at")
             _pointer(arg["path"])
             check(arg["evaluator"], depth + 1)
+        elif op == "wasm":
+            wasm += 1
+            require(wasm <= 16, "wasm evaluator budget exceeded")
+            require(
+                isinstance(arg, dict) and arg.keys() == {"export"} and _name(arg["export"]),
+                "invalid wasm export",
+            )
         elif op == "regex_bounded":
             patterns += 1
             if isinstance(arg, str):
@@ -108,3 +115,4 @@ def validate_signals(raw: bytes) -> None:
         ids.add(name)
         _pointer(signal["path"])
         check(signal["evaluator"], 1)
+    return wasm > 0

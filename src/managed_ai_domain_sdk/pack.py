@@ -1,8 +1,8 @@
 """Build and verify a portable domain-pack/1 without importing domain code.
 
 The edition is SHA-256 of canonical pack.json excluding edition_sha256.
-The caller supplies the full source commit. Only pack metadata and the five
-named payloads travel. Source paths inside the catalogue refer to that commit.
+The caller supplies the full source commit. Only pack metadata, the five required
+payloads and an optional Graph-Flow evaluator module travel.
 """
 
 from __future__ import annotations
@@ -33,13 +33,23 @@ _CATALOGUE = "catalogue.json"
 _BINDING = DEFAULT_BINDING_PATH
 _SIGNALS = "signals/graph-flow-signals.json"
 _SEED = "seed/records.ndjson"
-_PAYLOAD = (_DOMAIN, _CATALOGUE, _BINDING, _SIGNALS, _SEED)
+_WASM = "runtime/evaluators.wasm"
+_MAX_WASM_BYTES = 1024 * 1024
+_REQUIRED_PAYLOAD = (_DOMAIN, _CATALOGUE, _BINDING, _SIGNALS, _SEED)
+_PAYLOAD = (*_REQUIRED_PAYLOAD, _WASM)
 _RELEASE_FIELDS = {"version", "semver"}
+
+
+def _payload_names(files: Mapping[str, object]) -> tuple[str, ...]:
+    return _PAYLOAD if _WASM in files else _REQUIRED_PAYLOAD
 
 
 def _read(root: Path, name: str) -> bytes:
     path = root / name
     require(path.resolve().is_relative_to(root) and path.is_file(), f"missing or unsafe {name}")
+    if name == _WASM:
+        with path.open("rb") as stream:
+            return stream.read(_MAX_WASM_BYTES + 1)
     return path.read_bytes()
 
 
@@ -121,13 +131,18 @@ def _manifest(payload: Mapping[str, bytes], commit: str) -> dict[str, Any]:
         require(_RELEASE_FIELDS.isdisjoint(doc), "unexpected release metadata")
     _check_ref(domain, "catalogue", _CATALOGUE, payload[_CATALOGUE])
     _check_ref(domain, "binding", _BINDING, payload[_BINDING])
-    validate_signals(payload[_SIGNALS])
+    needs_wasm = validate_signals(payload[_SIGNALS])
+    require(not needs_wasm or _WASM in payload, f"missing {_WASM}")
+    if _WASM in payload:
+        module = payload[_WASM]
+        require(len(module) <= _MAX_WASM_BYTES, "wasm module exceeds 1 MiB")
+        require(module.startswith(b"\0asm\x01\0\0\0"), "invalid wasm module header")
     require(_ndjson(payload[_SEED]) == payload[_SEED], "noncanonical seed records")
     body = {
         "format": PACK_FORMAT,
         "domain": domain["id"],
         "commit": commit,
-        "files": {name: _pin(payload[name]) for name in _PAYLOAD},
+        "files": {name: _pin(payload[name]) for name in _payload_names(payload)},
     }
     return {**body, "edition_sha256": sha256_bytes(canonical_json_bytes(body))}
 
@@ -160,12 +175,23 @@ def build_domain_pack(repo: Path, commit: str) -> dict[str, bytes]:
         _SIGNALS: _read(root, _SIGNALS),
         _SEED: _source_seed(root, domain["id"]),
     }
+    if (root / _WASM).exists():
+        payload[_WASM] = _read(root, _WASM)
     return {_MANIFEST: canonical_json_bytes(_manifest(payload, commit)), **payload}
+
+
+def _declared_payload(manifest: bytes) -> tuple[str, ...]:
+    """Select a known layout without using untrusted manifest keys as paths."""
+    pins = strict_json_loads(manifest, label=_MANIFEST).get("files")
+    require(isinstance(pins, dict), "invalid domain pack files")
+    paths = _payload_names(pins)
+    require(pins.keys() == set(paths), "unexpected domain pack file set")
+    return paths
 
 
 def verify_domain_pack(files: Mapping[str, bytes]) -> dict[str, Any]:
     """Recompute every pin and require the exact canonical manifest."""
-    require(set(files) == {_MANIFEST, *_PAYLOAD}, "unexpected domain pack file set")
+    require(set(files) == {_MANIFEST, *_payload_names(files)}, "unexpected domain pack file set")
     doc = strict_json_loads(files[_MANIFEST], label=_MANIFEST)
     expected = _manifest(files, doc.get("commit"))
     require(files[_MANIFEST] == canonical_json_bytes(expected), "domain pack digest mismatch")
@@ -176,7 +202,7 @@ def write_domain_pack(repo: Path, commit: str, destination: Path) -> dict[str, A
     """Create a new directory and write the manifest last as the completion marker."""
     files = build_domain_pack(repo, commit)
     destination.mkdir(parents=True)
-    for name in (*_PAYLOAD, _MANIFEST):
+    for name in (*_payload_names(files), _MANIFEST):
         path = destination / name
         path.parent.mkdir(exist_ok=True)
         with path.open("xb") as stream:
@@ -187,9 +213,10 @@ def write_domain_pack(repo: Path, commit: str, destination: Path) -> dict[str, A
 def read_domain_pack(directory: Path) -> dict[str, bytes]:
     """Read only the known paths. Reject extra entries and escaping links."""
     root = directory.resolve()
-    paths = {_MANIFEST, *_PAYLOAD}
+    manifest = _read(root, _MANIFEST)
+    payload = _declared_payload(manifest)
     layout: dict[Path, set[str]] = {}
-    for name in paths:
+    for name in (_MANIFEST, *payload):
         path = Path(name)
         for folder in path.parents:
             layout.setdefault(folder, set()).add(path.relative_to(folder).parts[0])
@@ -197,7 +224,8 @@ def read_domain_pack(directory: Path) -> dict[str, bytes]:
         parent = (root / folder).resolve()
         require(parent.is_relative_to(root), "unsafe pack directory")
         require({p.name for p in parent.iterdir()} == expected, "unexpected pack entries")
-    files = {name: _read(root, name) for name in paths}
+    files = {name: _read(root, name) for name in payload}
+    files[_MANIFEST] = manifest
     verify_domain_pack(files)
     return files
 
@@ -229,7 +257,7 @@ def register_domain_pack(store: MembusWriter, owner: str, files: Mapping[str, by
     prefix = _prefix(owner, doc["domain"], doc["edition_sha256"])
     guards = []
     mutations = []
-    for name in (_MANIFEST, *_PAYLOAD):
+    for name in (_MANIFEST, *_payload_names(snapshot)):
         address = {"namespace": REGISTRY_NAMESPACE, "key": prefix + name}
         guards.append({**address, "expected": "Absent"})
         mutations.append({**address, "value": snapshot[name]})
@@ -251,12 +279,16 @@ def load_domain_pack(
 ) -> dict[str, bytes]:
     """Read an exact edition and reject missing, damaged or substituted payloads."""
     prefix = _prefix(owner, domain, edition_sha256)
-    files = {}
-    for name in (_MANIFEST, *_PAYLOAD):
+
+    def read(name: str) -> bytes:
         row = store.get(REGISTRY_NAMESPACE, prefix + name)
         if row is None:
             raise DomainSdkError(f"missing registry file {name}")
-        files[name] = row.value
+        return row.value
+
+    manifest = read(_MANIFEST)
+    files = {name: read(name) for name in _declared_payload(manifest)}
+    files[_MANIFEST] = manifest
     doc = verify_domain_pack(files)
     require(
         doc["domain"] == domain and doc["edition_sha256"] == edition_sha256,
