@@ -293,6 +293,24 @@ def test_open_ambiguity_extractor_registry_plugin_contract() -> None:
     assert "test-plugin-check" in get_default_extractor_registry().registered_keys()
 
 
+def test_cli_requires_explicit_unknowns_before_reporting_e1(tmp_path: Path) -> None:
+    frontier = AmbiguityFrontier(candidate_id="cli-cand", domain="generic")
+    spec = frontier.to_dict()
+    path = tmp_path / "frontier.json"
+    path.write_text(json.dumps(spec), encoding="utf-8")
+    empty = _run_cli("ambiguity-frontier", str(path), "--requested-tier", "E1")
+    assert empty.returncode == 0, empty.stderr
+    assert json.loads(empty.stdout)["e1_supported"] is True
+
+    del spec["unknowns"]
+    for fields in ({}, {"unknown": [{"unknown_id": "u1"}]}, {"unknowns": None}):
+        path.write_text(json.dumps({**spec, **fields}), encoding="utf-8")
+        result = _run_cli("ambiguity-frontier", str(path), "--requested-tier", "E1")
+        assert result.returncode == 2
+        assert "unknowns" in result.stderr
+        assert not result.stdout
+
+
 def test_cli_ambiguity_frontier_and_self_check(tmp_path: Path) -> None:
     code, self_doc = run_self_check()
     assert code == 0
@@ -319,7 +337,9 @@ def test_cli_ambiguity_frontier_and_self_check(tmp_path: Path) -> None:
     )
     p_obs = _run_cli("ambiguity-frontier", str(unresolved_file))
     assert p_obs.returncode == 0, p_obs.stderr
-    assert json.loads(p_obs.stdout)["frontier_state"] == "unresolved_local"
+    obs = json.loads(p_obs.stdout)
+    assert obs["frontier_state"] == "unresolved_local"
+    assert obs["e1_supported"] is False
 
     pass_file = tmp_path / "pass.json"
     pass_file.write_text(

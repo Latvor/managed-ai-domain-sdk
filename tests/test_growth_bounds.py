@@ -65,6 +65,66 @@ def test_growth_trajectories_and_time_to_cliff_across_all_five_classes() -> None
     assert comb.time_to_cliff(32.0) == pytest.approx(3.0)
 
 
+@pytest.mark.parametrize(
+    ("n", "read", "write", "memory", "drift", "display", "winner", "rule"),
+    [
+        (
+            63,
+            1,
+            0.5,
+            0.001,
+            32.6664,
+            88.632,
+            "sorted_vec_binsearch_ologn",
+            "persistent_index_with_m2_guard",
+        ),
+        (63, 1, 0.5, 0.001, 32.6668, 88.632, "flat_scan_on", "keep_linear"),
+        (
+            36,
+            1 / 86400,
+            0,
+            0,
+            0,
+            0.0005,
+            "sorted_vec_binsearch_ologn",
+            "persistent_index_with_m2_guard",
+        ),
+        (63, 0, 0, 0, 0, 0, "btree_ordered_ologn", "persistent_index_with_m2_guard"),
+    ],
+)
+def test_optimizer_ranks_before_rounding(
+    n: int,
+    read: float,
+    write: float,
+    memory: float,
+    drift: float,
+    display: float,
+    winner: str,
+    rule: str,
+) -> None:
+    for scale in (1, 10):
+        result = optimize_structure(
+            GrowthTrajectory("static_bounded", n0=n),
+            CapacityBounds(n, n, n, n, "compile_time_const"),
+            WorkloadProfile(
+                read_rate_r=read * scale,
+                write_rate_w=write * scale,
+                alpha_mem=memory * scale,
+                beta_drift=drift * scale,
+                latency_budget_ns=1000,
+                memory_budget_bytes=100_000,
+                requires_range_or_order=True,
+            ),
+        )
+        costs = {c["structure"]: c["objective_cost"] for c in result["candidates"]}
+        assert result["feasible_count"] == 3
+        assert all(cost == round(cost, 4) for cost in costs.values())
+        if scale == 1:
+            assert costs["flat_scan_on"] == costs["sorted_vec_binsearch_ologn"] == display
+        assert result["optimal_structure"] == winner
+        assert result["decision_rule"] == rule
+
+
 def test_optimizer_o1_vs_ologn_tradeoff_and_small_const_linear_preference() -> None:
     # 1. Hard-bounded small const table (N=12 <= 32) prefers flat_scan_on + keep_linear
     small_const = optimize_structure(

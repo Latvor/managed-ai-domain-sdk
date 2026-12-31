@@ -256,6 +256,7 @@ def run_ambiguity_frontier(
     raw: dict[str, Any], *, requested_tier: str | None = None
 ) -> dict[str, Any]:
     """Emit a non-gating `open-unknown/1` observation over a JSON frontier specification."""
+    require("unknowns" in raw, "input requires 'unknowns' list (use [] for an empty frontier)")
     frontier = AmbiguityFrontier.from_dict(raw)
     tier = requested_tier or str(raw.get("requested_tier", EpistemicTier.E1.value))
     return frontier.observe_frontier(requested_tier=tier)
@@ -710,7 +711,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "ambiguity-frontier",
         help="emit a non-gating open-unknown/1 observation over a frontier JSON document",
     )
-    p_amb.add_argument("input", help="JSON with candidate_id, domain, and unknowns[]")
+    p_amb.add_argument(
+        "input", help="JSON with candidate_id, domain, and a required unknowns list ([] if empty)"
+    )
     p_amb.add_argument(
         "--requested-tier",
         choices=["E1", "E2", "E3"],

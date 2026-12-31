@@ -594,7 +594,7 @@ def optimize_structure(
                 "infeasible_reasons": reasons,
                 "k_drift": round(k_drift, 4),
                 "mem_bytes_p99": model.mem_bytes_fn(n_eval, workload.entry_bytes),
-                "objective_cost": round(_structure_objective(model, n_eval, workload), 4),
+                "objective_cost": _structure_objective(model, n_eval, workload),
                 "read_ns_p99": round(model.read_ns_fn(n_eval), 3),
                 "structure": model.name,
                 "write_ns_p99": round(model.write_ns_fn(n_eval), 3),
@@ -605,6 +605,9 @@ def optimize_structure(
     capable = [c for c in candidates if "lacks_range_or_order" not in c["infeasible_reasons"]]
     pool = feasible if feasible else (capable if capable else candidates)
     best = min(pool, key=lambda c: (float(c["objective_cost"]), str(c["structure"])))
+    # Round only for reporting so nearby costs do not become artificial ties.
+    for candidate in candidates:
+        candidate["objective_cost"] = round(candidate["objective_cost"], 4)
     n_star = _solve_crossover_n_star(workload)
     t_cliff = trajectory.time_to_cliff(n_star) if n_star is not None else None
     rule = _decide_rule(
