@@ -38,7 +38,7 @@ _FORBIDDEN_ASSERTION_TARGET_EXACT = frozenset(
     }
 )
 _FORBIDDEN_ASSERTION_TARGET_RE = re.compile(
-    r"(?:^|-|/)(?:health-witness|residual-witness|claim-health|rendered-readback|infra-ops-witness|study-health|incidence-premise|incidence-operand|incidence-model|incidence-policy)(?:$|-|/)"
+    r"(?:^|-|/)(?:codegraph-main-manifest|mv-main-manifest|health-witness|residual-witness|claim-health|rendered-readback|infra-ops-witness|study-health|incidence-premise|incidence-operand|incidence-model|incidence-policy)(?:$|-|/)"
 )
 
 
@@ -53,12 +53,19 @@ def _normalize_target_id(value: str) -> str:
 
 def is_forbidden_assertion_target(target_id: str, target_kind: str | None = None) -> bool:
     """Forbid domain semantic assertions from citing witnesses, barriers, manifests, or stubs."""
-    for raw in (target_id, target_kind):
-        if not isinstance(raw, str) or not raw.strip():
-            continue
-        norm = _normalize_target_id(raw)
-        if norm in _FORBIDDEN_ASSERTION_TARGET_EXACT or _FORBIDDEN_ASSERTION_TARGET_RE.search(
-            norm
+    if isinstance(target_kind, str) and target_kind.strip():
+        norm_kind = _normalize_target_id(target_kind)
+        if (
+            norm_kind in _FORBIDDEN_ASSERTION_TARGET_EXACT
+            or _FORBIDDEN_ASSERTION_TARGET_RE.search(norm_kind)
+        ):
+            return True
+    if isinstance(target_id, str) and target_id.strip():
+        norm_id = _normalize_target_id(target_id)
+        if norm_id.startswith("mod-"):
+            return False
+        if norm_id in _FORBIDDEN_ASSERTION_TARGET_EXACT or _FORBIDDEN_ASSERTION_TARGET_RE.search(
+            norm_id
         ):
             return True
     return False

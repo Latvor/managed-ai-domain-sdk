@@ -521,12 +521,27 @@ def test_is_forbidden_assertion_target_blocks_witnesses_barriers_manifests_and_s
 def test_is_forbidden_assertion_target_permits_genuine_domain_records():
     for allowed in (
         "mod-coordination-graph_witness-py",
+        "mod-src-managed_ai_domain_sdk-incidence-model-py",
+        "records/mod-src-managed_ai_domain_sdk-incidence-model-py",
+        "repo-managed-ai-domain-sdk:mod-src-managed_ai_domain_sdk-incidence-model-py",
         "business-26858bc064c1-acceptance",
         "fixture-source",
         "operation",
         "t",
     ):
-        assert inc.is_forbidden_assertion_target(allowed, "domain-record") is False
+        assert inc.is_forbidden_assertion_target(allowed, "code-module") is False
+        assert inc.is_forbidden_assertion_target(allowed) is False
+
+    # A mod-* target ID still fails closed if its resolved kind is forbidden.
+    assert (
+        inc.is_forbidden_assertion_target(
+            "mod-src-managed_ai_domain_sdk-incidence-model-py", "health-witness"
+        )
+        is True
+    )
+    # Scoped/suffixed manifest variants are also caught by the regex guard.
+    assert inc.is_forbidden_assertion_target("scoped-codegraph-main-manifest-v2") is True
+    assert inc.is_forbidden_assertion_target("scoped-mv-main-manifest-v2") is True
 
 
 def test_pack_verify_and_stream_forbid_circular_basis_relations_and_kinds():
