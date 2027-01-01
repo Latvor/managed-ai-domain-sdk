@@ -1,0 +1,453 @@
+"""The same projector accepts independent vocabularies and opaque edge data."""
+
+import json
+from dataclasses import dataclass, replace
+
+import pytest
+
+from managed_ai_domain_sdk import incidence as inc
+from managed_ai_domain_sdk.incidence.projection import _pages
+from managed_ai_domain_sdk.types import DomainSdkError, sha256_bytes
+
+
+@dataclass(frozen=True)
+class Guard:
+    namespace: str
+    key: str
+    version: int
+
+
+@dataclass(frozen=True)
+class Entry:
+    namespace: str
+    key: str
+    value: bytes
+    version: int
+    graph_edges: tuple = ()
+    visibility: str = "Public"
+
+
+@dataclass(frozen=True)
+class Edge:
+    index_id: str
+    source: bytes
+    relation: bytes
+    target: bytes
+    metadata: bytes
+    inbound_namespace: str | None = None
+
+    def to_wire(self):
+        return dict(
+            source=list(self.source),
+            relation=list(self.relation),
+            target=list(self.target),
+            metadata=list(self.metadata),
+        )
+
+    @classmethod
+    def from_wire(cls, index, doc):
+        return cls(
+            index, *(bytes(doc[k]) for k in ("source", "relation", "target", "metadata"))
+        ), doc["direction"]
+
+
+class FixtureWire:
+    BackendRecord, GraphEdge, ReadVersion = Entry, Edge, Guard
+    native_record = staticmethod(json.loads)
+
+
+class Memory:
+    """No ordinary publication method. A derived replacement owns its entire edge set."""
+
+    def __init__(self):
+        self.data = {}
+        self.version = 0
+        self.fault = None
+
+    def get_record(self, ns, key):
+        return self.data.get((ns, key))
+
+    def seed(self, ns, key, doc):
+        self.version += 1
+        row = Entry(ns, key, inc.encode(doc), self.version)
+        self.data[ns, key] = row
+        return row
+
+    def source(self, ns, name, content, pins=(), relations=()):
+        return self.seed(
+            ns,
+            "records/" + name,
+            dict(
+                id=name,
+                active=True,
+                revision=1,
+                sha256=inc.digest(content),
+                content=content,
+                basis=pins,
+                relations=relations,
+            ),
+        )
+
+    def put_derived_owners_atomically(self, writes, *, read_versions):
+        assert read_versions and all(w.key.startswith("joint/") for w in writes)
+        for guard in (*writes, *read_versions):
+            old = self.get_record(guard.namespace, guard.key)
+            if (old.version if old else 0) != guard.version:
+                return False
+        self.version += 1
+        for row in writes:
+            self.data[row.namespace, row.key] = replace(row, version=self.version)
+        return True
+
+    def retained_graph_postings(self, ns, index, node, *, direction, cursor, **kwargs):
+        hits = [
+            dict(owner_key=list(key.encode()), edge=dict(edge.to_wire(), direction=direction))
+            for (shard, key), row in self.data.items()
+            for edge in row.graph_edges
+            if ns == shard
+            and edge.index_id == index
+            and (edge.source if direction == "Out" else edge.target) == node
+        ]
+        start = int(cursor or "0")
+        if self.fault == direction:
+            hits = hits[:-1]
+        if self.fault == "extra":
+            hits += hits[:1]
+        return dict(
+            postings=hits[start : start + 1],
+            denied_frontier=self.fault == "denied",
+            redacted_views=int(self.fault == "redacted"),
+            next_cursor=str(start + 1) if start + 1 < len(hits) else None,
+            storage_epoch=1,
+            snapshot_seq=self.version,
+            snapshot_pin=start if self.fault == "mixed" else 1,
+        )
+
+
+def verify(row, resolve):
+    for edge, pin in zip(row["relations"], row["basis"], strict=True):
+        if edge["paired"] != pin["ordinal"]:
+            raise ValueError("pack rejected pairing")
+
+
+PACK = inc.Pack(
+    "joint/v1/",
+    "slots/1",
+    "reader/1",
+    lambda row: row["content"].get("sets", []),
+    verify,
+    frozenset({"alpha"}),
+)
+
+
+def definition(name, ns="left", **changes):
+    item = dict(
+        index_id=name,
+        edition=1,
+        owner_namespaces=[ns],
+        shards=[ns],
+        wire=PACK.wire,
+        decoder=PACK.decoder,
+        semantics="joint",
+        access_policy="public",
+        coverage=["all"],
+        required_uses=["local"],
+        predecessor=None,
+        retirement=None,
+    )
+    return {**item, **changes}
+
+
+def registry(*entries):
+    return dict(edition=1, provenance="fixture", entries=list(entries))
+
+
+def proof(m, expected, names):
+    cut = dict(generation=m.store_generation, complete_through=m.source_cut, position=m.source_cut)
+    return dict(
+        source_cut=m.source_cut,
+        generation=m.store_generation,
+        mode=m.mode,
+        complete=True,
+        legacy_equal=True,
+        denials_equal=True,
+        answers_equal=True,
+        stream=inc.digest([[key, sha256_bytes(edge.metadata)] for key, edge in expected]),
+        index_cuts={name: cut for name in names},
+        legacy_cut=cut,
+    )
+
+
+def projection(store, sources, reg=None, *, pack=PACK, ns="left", cut=None, limit=9600):
+    if reg is None:
+        reg = registry(
+            definition("alpha"),
+            definition("extra"),
+            definition("empty"),
+            definition("later", decoder="unknown", required_uses=[]),
+        )
+    store.seed(ns, pack.prefix + "registry/" + inc.digest(reg), reg)
+    root = store.seed(ns, "root", [])
+    mount = inc.Mount(
+        ns,
+        "scope",
+        inc.digest(reg),
+        "a" * 64,
+        "edition",
+        cut or root.version,
+        tuple(inc.occurrence(s, FixtureWire) for s in sources),
+        (Guard(ns, root.key, root.version),),
+        mode="open",
+        part_bytes=limit,
+    )
+    names = inc.registry_indexes(reg, ns, pack)[0]
+    return inc.Projection(
+        store,
+        mount,
+        lambda m: m == mount,
+        lambda m, e: proof(m, e, names),
+        publication=FixtureWire,
+        pack=pack,
+    )
+
+
+OPAQUE = {"unknown": [None, False, 0, "", {}, [], {"λ": "×"}]}
+
+
+def example():
+    store = Memory()
+    target = store.source("remote", "t", {"x/y": [None, False]})
+    pins = [
+        dict(
+            zip(inc.EDITION, inc.occurrence(target, FixtureWire), strict=True),
+            ordinal=i,
+            locator="/content/x~1y/" + str(i),
+            extensions=OPAQUE,
+        )
+        for i in range(2)
+    ]
+    edges = [dict(paired=i, qualifiers=OPAQUE, future=None) for i in range(2)]
+    slots = [
+        dict(role="arbitrary", ordinal=9 - i, polarity="?", selector=selector, future=OPAQUE)
+        for i, selector in enumerate(
+            [dict(local="/content"), dict(cite=1), dict(cite=0), dict(cite=0)]
+        )
+    ]
+    sets = [
+        dict(context="/content", index_id=index, type="joint", slots=slots, qualifiers=OPAQUE)
+        for index in ("extra", "alpha")
+    ]
+    owner = store.source("left", "one", dict(sets=sets, extensions=OPAQUE), pins, edges)
+    return store, owner, target
+
+
+def test_lossless_open_indexes_directory_empty_partition_and_withdrawal():
+    store, owner, target = example()
+    empty = store.source("left", "none", {})
+    view = projection(store, [owner, empty])
+    mark = view.build(view.fence())
+    assert json.loads(mark.value)["uncovered"] == ["later"]
+    _, actual = view.read()
+    assert len({key for key, _ in actual}) > 1
+    assert all(e.inbound_namespace is None for _, e in actual)
+    assert [e.index_id for _, e in actual] == ["alpha"] * 4 + ["extra"] * 4
+    source = json.loads(owner.value)
+    for i, (_, edge) in enumerate(actual[:4]):
+        meta = json.loads(edge.metadata)
+        assert meta[2:8] == [3, 4, i, "arbitrary", 9 - i, "?"]
+        assert meta[13] == dict(
+            content=dict(extensions=OPAQUE), group=dict(qualifiers=OPAQUE), slot=dict(future=OPAQUE)
+        )
+        if i:
+            j = [1, 0, 0][i - 1]
+            assert inc.encode(meta[10:12]) == inc.encode(
+                [source["relations"][j], source["basis"][j]]
+            )
+        else:
+            assert meta[10:12] == [None, None]
+    manifests = [
+        json.loads(row.value) for (_, k), row in store.data.items() if k.endswith("/manifest")
+    ]
+    assert all(m["totals"]["empty"] == 0 for m in manifests)
+    assert sorted(m["group_count"] for m in manifests) == [0, 2]
+    edition = inc.occurrence(target, FixtureWire)
+    rows = inc.inbound([view], ("remote", "t"), tuple(edition))
+    assert len(rows) == 6 and len({r[2] for r in rows}) == 2
+    assert view.read(("remote", "t"), [*edition[:-1], "stale"]) == []
+    assert view.read(("remote", "missing")) == []
+    fence = view.fence(expected=mark.version)
+    with pytest.raises(DomainSdkError):
+        view.read()
+    replacement = projection(store, [empty])
+    replacement.build(fence)
+    assert replacement.read()[1] == []
+    assert all(not store.get_record("left", key).graph_edges for key, _ in actual)
+    assert store.get_record("left", "records/one") == owner
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["page", "source", "pin", "In", "Out", "extra", "denied", "redacted", "mixed", "cut", "proof"],
+)
+def test_refuse_incomplete_or_stale_read(fault):
+    store, owner, _ = example()
+    view = projection(store, [owner])
+    view.build(view.fence())
+    store.fault = fault
+    if fault == "page":
+        del store.data[next(k for k in store.data if "by-record/" in k[1])]
+    if fault == "source":
+        store.source("left", "one", {})
+    if fault == "pin":
+        store.source("remote", "t", {"x/y": [None, False]})
+    if fault == "cut":
+        view.check_cut = lambda m: False
+    if fault == "proof":
+        valid = view.parity
+        view.parity = lambda m, e: dict(valid(m, e), denials_equal=False)
+    with pytest.raises(DomainSdkError):
+        view.read()
+
+
+@pytest.mark.parametrize("stage", ["part", "directory", "head", "withdrawal"])
+def test_uncertain_write_resumes_only_the_fenced_plan(stage):
+    store, owner, _ = example()
+    view = projection(store, [owner])
+    view.build(view.fence())
+    fence = view.fence()
+    put = store.put_derived_owners_atomically
+    failed = []
+
+    def interrupt(writes, *, read_versions):
+        ok = put(writes, read_versions=read_versions)
+        (row,) = writes
+        value = json.loads(row.value)
+        match = dict(
+            part="edge_digest" in value,
+            directory="by-record/" in row.key and "rows" in value,
+            head=value.get("state") == "ACTIVE",
+            withdrawal="withdrawn" in value,
+        )
+        if ok and not failed and match[stage]:
+            failed.append(row.key)
+            return False
+        return ok
+
+    store.put_derived_owners_atomically = interrupt
+    with pytest.raises(DomainSdkError, match="compare-and-swap"):
+        view.build(fence)
+    assert failed
+    with pytest.raises(DomainSdkError):
+        view.read()
+    changed = replace(view.mount, part_bytes=12000)
+    other = inc.Projection(
+        store, changed, lambda m: True, view.parity, publication=FixtureWire, pack=PACK
+    )
+    with pytest.raises(DomainSdkError, match="conflicting pending"):
+        other.build(fence)
+    view.build(fence)
+    assert len(view.read()[1]) == 8
+    with pytest.raises(DomainSdkError, match="stale fence"):
+        view.build(fence)
+
+
+def test_pack_supplied_groups_and_verifier():
+    store, owner, _ = example()
+    synthetic = dict(json.loads(owner.value)["content"]["sets"][0], index_id="new")
+    pack = replace(PACK, required_indexes=frozenset(), groups=lambda row: [synthetic])
+    view = projection(store, [owner], registry(definition("new")), pack=pack)
+    view.build(view.fence())
+    assert {e.index_id for _, e in view.read()[1]} == {"new"}
+    invalid = json.loads(owner.value)
+    invalid["relations"].reverse()
+    with pytest.raises(ValueError, match="pack rejected"):
+        inc.stream(
+            replace(owner, value=inc.encode(invalid)), store.get_record, {}, FixtureWire, pack
+        )
+
+
+@pytest.mark.parametrize("fault", ["padded", "boolean", "pointer", "home", "overflow"])
+def test_invalid_stream_cannot_advance_watermark(fault):
+    store, owner, _ = example()
+    row = json.loads(owner.value)
+    group = row["content"]["sets"][0]
+    if fault == "padded":
+        group["slots"][1]["selector"] = dict(cite=0)
+    if fault == "boolean":
+        group["slots"][1]["selector"] = dict(cite=True)
+    if fault == "pointer":
+        group["slots"][0]["selector"] = dict(local="/content/~9")
+    if fault == "home":
+        group["index_id"] = "unknown"
+    owner = store.seed("left", "records/one", row)
+    view = projection(store, [owner], limit=1 if fault == "overflow" else 9600)
+    with pytest.raises(DomainSdkError):
+        view.build(view.fence())
+    assert json.loads(store.get_record("left", view.watermark).value)["state"] == "BUILDING"
+
+
+def test_open_registry_requires_known_mandatory_indexes_and_accounted_shards():
+    alpha = definition("alpha")
+    for entries in (
+        [],
+        [alpha, alpha],
+        [dict(alpha, retirement=2, required_uses=[])],
+        [dict(alpha, shards=["elsewhere"])],
+        [alpha, definition("other", wire="unknown")],
+    ):
+        with pytest.raises(DomainSdkError):
+            inc.registry_indexes(registry(*entries), "left", PACK)
+    assert [len(p) for p in _pages(range(4097), lambda _: 1, 5000)] == [4096, 1]
+
+
+def test_disjoint_shards_cannot_claim_absence_alone():
+    store = Memory()
+    reg = registry(definition("alpha"), definition("beta", "right"))
+    views = [
+        projection(store, [], reg, ns=ns, pack=replace(PACK, required_indexes=frozenset()), cut=1)
+        for ns in ("left", "right")
+    ]
+    for view in views:
+        view.build(view.fence())
+    with pytest.raises(DomainSdkError, match="missing shard"):
+        inc.inbound(views[:1], ("remote", "t"))
+    assert inc.inbound(views, ("remote", "t")) == []
+
+
+def test_rebuild_requires_a_guarded_mount_and_the_exact_fence():
+    store, owner, _ = example()
+    view = projection(store, [owner])
+    fence = view.fence()
+    unguarded = inc.Projection(
+        store,
+        replace(view.mount, guards=()),
+        lambda m: True,
+        view.parity,
+        publication=FixtureWire,
+        pack=PACK,
+    )
+    with pytest.raises(DomainSdkError, match="uncontrolled scope"):
+        unguarded.build(fence)
+    altered = dict(json.loads(fence.value), nonce="0" * 64)
+    with pytest.raises(DomainSdkError, match="stale fence"):
+        view.build(replace(fence, value=inc.encode(altered)))
+    assert store.get_record("left", view.watermark) == fence
+    view.build(fence)
+
+
+def test_lost_root_guard_at_ready_leaves_projection_fenced():
+    store, owner, _ = example()
+    view = projection(store, [owner])
+    fence = view.fence()
+    valid = view.parity
+
+    def advance(mount, expected):
+        store.seed(mount.namespace, "root", ["new"])
+        return valid(mount, expected)
+
+    view.parity = advance
+    with pytest.raises(DomainSdkError, match="compare-and-swap"):
+        view.build(fence)
+    assert store.get_record("left", view.watermark) == fence
+    with pytest.raises(DomainSdkError, match="building"):
+        view.read()
