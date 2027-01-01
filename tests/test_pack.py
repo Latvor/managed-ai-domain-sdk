@@ -10,6 +10,7 @@ from managed_ai_domain_sdk.cli import main
 from managed_ai_domain_sdk.contracts.binding import PORT_NAMES
 from managed_ai_domain_sdk.pack import (
     build_domain_pack,
+    declared_indexes_from_pack,
     load_domain_pack,
     read_domain_pack,
     register_domain_pack,
@@ -343,3 +344,61 @@ def test_independent_registry_editions(source: Path, with_wasm: bool) -> None:
     receiver.installed.update({prefix + name: data for name, data in first.items()})
     with pytest.raises(DomainSdkError, match="registry edition mismatch"):
         load_domain_pack(receiver, "one", "custom", edition)
+
+
+def test_domain_pack_declared_indexes_roundtrip_and_rejection(source: Path) -> None:
+    # Packs omitting declared_indexes remain valid and return an empty list.
+    base_pack = build_domain_pack(source, COMMIT)
+    assert declared_indexes_from_pack(base_pack) == []
+
+    # Valid declared_indexes survive build + verify + extraction.
+    specs = [
+        {
+            "index_id": "custom-semantic-v1",
+            "kind": "Graph",
+            "description": "Custom semantic incidence graph",
+        },
+        {
+            "index_id": "custom-order-v1",
+            "kind": "Ordered",
+            "description": "Custom ordered sequence index",
+        },
+    ]
+    _put(
+        source,
+        BINDING,
+        {
+            "format": "domain-binding/1",
+            "domain": "custom",
+            "edition": "sample",
+            "ports": {name: {"status": "unsupported"} for name in PORT_NAMES},
+            "conformance": "bindings/conformance/",
+            "declared_indexes": specs,
+        },
+    )
+    packed = build_domain_pack(source, COMMIT)
+    assert declared_indexes_from_pack(packed) == specs
+
+    # Invalid wildcard or duplicate index_id fails closed at build time.
+    for bad in (
+        [{"index_id": "custom-*", "kind": "Graph", "description": "Wildcard rejected"}],
+        [{"index_id": "custom-a", "kind": "Unknown", "description": "Bad kind"}],
+        [
+            {"index_id": "custom-a", "kind": "Graph", "description": "First"},
+            {"index_id": "custom-a", "kind": "Graph", "description": "Duplicate"},
+        ],
+    ):
+        _put(
+            source,
+            BINDING,
+            {
+                "format": "domain-binding/1",
+                "domain": "custom",
+                "edition": "sample",
+                "ports": {name: {"status": "unsupported"} for name in PORT_NAMES},
+                "conformance": "bindings/conformance/",
+                "declared_indexes": bad,
+            },
+        )
+        with pytest.raises(DomainSdkError, match="declared_indexes"):
+            build_domain_pack(source, COMMIT)

@@ -45,9 +45,14 @@ _PORT_LIST_FIELDS: dict[str, tuple[str, ...]] = {
 }
 _PORT_EXTRA_FIELDS: dict[str, tuple[str, ...]] = {"propose": ("compiler", "capabilities")}
 _COMMON_PORT_FIELDS = ("entry", "contract", "effects")
-_TOP_LEVEL_FIELDS = frozenset({"format", "domain", "edition", "sdk", "ports", "conformance"})
+_TOP_LEVEL_FIELDS = frozenset(
+    {"format", "domain", "edition", "sdk", "ports", "conformance", "declared_indexes"}
+)
 _REQUIRED_TOP_LEVEL = ("format", "domain", "edition", "ports", "conformance")
 UNSUPPORTED = "unsupported"
+INDEX_KINDS: frozenset[str] = frozenset({"Graph", "Ordered"})
+_INDEX_SPEC_FIELDS: frozenset[str] = frozenset({"index_id", "kind", "description"})
+_MAX_INDEX_DESCRIPTION_BYTES = 1024
 
 _DOMAIN_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}\Z")
 _ENTRY_RE = re.compile(
@@ -210,6 +215,53 @@ def _port_errors(name: str, port: object) -> tuple[list[str], dict[str, Any]]:
     return errors, summary
 
 
+def _validate_declared_indexes(value: object, errors: list[str]) -> list[dict[str, str]]:
+    if not isinstance(value, list) or not value:
+        errors.append("declared_indexes must be a non-empty list")
+        return []
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(value):
+        label = f"declared_indexes[{idx}]"
+        if not isinstance(item, Mapping):
+            errors.append(f"{label} must be an object")
+            continue
+        unknown = set(item) - _INDEX_SPEC_FIELDS
+        if unknown:
+            errors.append(f"{label} has unknown fields {sorted(unknown)}")
+        missing = sorted(_INDEX_SPEC_FIELDS - set(item))
+        if missing:
+            errors.append(f"{label} is missing required fields {missing}")
+            continue
+        index_id = item.get("index_id")
+        kind = item.get("kind")
+        description = item.get("description")
+        if (
+            not isinstance(index_id, str)
+            or not _TOKEN_RE.match(index_id)
+            or "*" in index_id
+            or any(c.isspace() or ord(c) < 32 for c in index_id)
+        ):
+            errors.append(f"{label}.index_id {index_id!r} must be an exact index identifier")
+            continue
+        if index_id in seen:
+            errors.append(f"{label}.index_id repeats {index_id!r}")
+            continue
+        if not isinstance(kind, str) or kind not in INDEX_KINDS:
+            errors.append(f"{label}.kind must be one of {sorted(INDEX_KINDS)}")
+            continue
+        if (
+            not isinstance(description, str)
+            or not description.strip()
+            or len(description.encode("utf-8")) > _MAX_INDEX_DESCRIPTION_BYTES
+        ):
+            errors.append(f"{label}.description must be a non-empty string <= 1024 bytes")
+            continue
+        seen.add(index_id)
+        out.append({"index_id": index_id, "kind": kind, "description": description})
+    return out
+
+
 def binding_errors(doc: object) -> tuple[list[str], dict[str, Any]]:
     """Return every problem in a `domain-binding/1` document plus a per-port summary."""
     if not isinstance(doc, Mapping):
@@ -254,13 +306,18 @@ def binding_errors(doc: object) -> tuple[list[str], dict[str, Any]]:
             port_errors, summary = _port_errors(name, ports[name])
             errors.extend(port_errors)
             ports_summary[name] = summary
-    return errors, {
+    summary_doc: dict[str, Any] = {
         "conformance": conformance if isinstance(conformance, str) else None,
         "domain": domain if isinstance(domain, str) else None,
         "edition": edition if isinstance(edition, str) else None,
         "format": BINDING_FORMAT,
         "ports": ports_summary,
     }
+    if "declared_indexes" in doc:
+        summary_doc["declared_indexes"] = _validate_declared_indexes(
+            doc["declared_indexes"], errors
+        )
+    return errors, summary_doc
 
 
 def validate_binding_document(doc: object) -> dict[str, Any]:

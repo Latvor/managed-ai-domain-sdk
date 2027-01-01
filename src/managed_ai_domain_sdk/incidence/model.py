@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -281,6 +282,116 @@ def registry_indexes(
             supported[name] = item
     require(pack.required_indexes <= supported.keys(), "missing required registry entry")
     return supported, uncovered
+
+
+def catalog_index_specs(
+    registry: Mapping[str, Any], namespace: str, pack: Pack | None = None
+) -> list[dict[str, str]]:
+    """Project an incidence registry into canonical Membus `/v2/catalog/collections` IndexSpecs."""
+    if pack is not None:
+        supported, _ = registry_indexes(dict(registry), namespace, pack)
+        rows = supported.items()
+    else:
+        require(
+            positive(registry.get("edition"))
+            and text(registry.get("provenance"))
+            and isinstance(registry.get("entries"), list),
+            "invalid registry",
+        )
+        seen: set[str] = set()
+        selected: dict[str, Document] = {}
+        for item in registry["entries"]:
+            require(isinstance(item, Mapping), "incomplete registry")
+            name = item.get("index_id")
+            semantics = item.get("semantics")
+            owners = item.get("owner_namespaces")
+            require(
+                text(name)
+                and name not in seen
+                and positive(item.get("edition"))
+                and text(semantics)
+                and isinstance(owners, list)
+                and bool(owners)
+                and all(map(text, owners)),
+                "invalid registry entry",
+            )
+            seen.add(name)
+            if item.get("retirement") is None and namespace in owners:
+                selected[name] = dict(item)
+        rows = selected.items()
+    return [
+        {"index_id": name, "kind": "Graph", "description": str(entry["semantics"])}
+        for name, entry in sorted(rows)
+    ]
+
+
+def ensure_catalog_indexes(
+    store: Any, namespace: str, specs: Sequence[Mapping[str, Any]]
+) -> dict[str, Any] | None:
+    """Register canonical index specs additively in Membus's collection catalog."""
+    require(text(namespace), "invalid namespace")
+    require(bool(specs), "declared indexes must not be empty")
+    normalized: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw in specs:
+        require(isinstance(raw, Mapping), "invalid index spec")
+        index_id = raw.get("index_id")
+        kind = raw.get("kind", "Graph")
+        description = raw.get("description")
+        require(
+            text(index_id)
+            and "*" not in index_id
+            and not any(c.isspace() or ord(c) < 32 for c in index_id)
+            and index_id not in seen
+            and kind in ("Graph", "Ordered")
+            and text(description)
+            and len(description.encode("utf-8")) <= 1024,
+            "invalid index spec",
+        )
+        seen.add(index_id)
+        normalized.append({"index_id": index_id, "kind": str(kind), "description": description})
+
+    if hasattr(store, "declare_indexes"):
+        return dict(store.declare_indexes(namespace, normalized))
+    if not (hasattr(store, "get_collection") and hasattr(store, "register_collection")):
+        return None
+    current = store.get_collection(namespace)
+    if current is None:
+        return None
+    existing = list(current.get("declared_indexes") or ())
+    by_id = {str(item["index_id"]): dict(item) for item in existing if isinstance(item, Mapping)}
+    changed = False
+    for spec in normalized:
+        prior = by_id.get(spec["index_id"])
+        if prior is not None:
+            require(
+                prior.get("kind") == spec["kind"]
+                and prior.get("description") == spec["description"],
+                f"conflicting declared index: {spec['index_id']}",
+            )
+        else:
+            existing.append(spec)
+            by_id[spec["index_id"]] = spec
+            changed = True
+    if not changed:
+        return dict(current)
+    schema_raw = current.get("schema_bytes", "")
+    schema_bytes = (
+        base64.b64decode(schema_raw)
+        if isinstance(schema_raw, str)
+        else bytes(schema_raw)
+    )
+    ver = int(current["schema_version"])
+    return dict(
+        store.register_collection(
+            namespace,
+            schema_version=ver + 1,
+            schema_bytes=schema_bytes,
+            store_profile=str(current.get("store_profile", "Mixed")),
+            expected_version=ver,
+            declared_indexes=existing,
+        )
+    )
 
 
 def _record(entry: Any, publication: Any) -> tuple[Document, list[Any]]:

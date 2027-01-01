@@ -747,3 +747,114 @@ def test_forbidden_assertion_targets_block_aisb_and_media_witnesses_and_stubs():
     ):
         assert inc.is_forbidden_assertion_target(allowed) is False
 
+
+def test_catalog_index_specs_and_ensure_catalog_indexes():
+    registry = {
+        "edition": 1,
+        "provenance": "sample-prov/1",
+        "entries": [
+            {
+                "index_id": "sample-beta-v1",
+                "edition": 1,
+                "owner_namespaces": ["ns-home"],
+                "shards": ["ns-home"],
+                "wire": "sample/1",
+                "decoder": "sample-dec/1",
+                "semantics": "Beta semantic hypergraph",
+                "access_policy": "home-only",
+                "coverage": "home/main",
+                "required_uses": ["joint"],
+                "predecessor": None,
+                "retirement": None,
+            },
+            {
+                "index_id": "sample-retired-v0",
+                "edition": 1,
+                "owner_namespaces": ["ns-home"],
+                "shards": ["ns-home"],
+                "wire": "sample/1",
+                "decoder": "sample-dec/1",
+                "semantics": "Retired index",
+                "access_policy": "home-only",
+                "coverage": "home/main",
+                "required_uses": [],
+                "predecessor": None,
+                "retirement": {"at": 1},
+            },
+            {
+                "index_id": "sample-alpha-v1",
+                "edition": 1,
+                "owner_namespaces": ["ns-home"],
+                "shards": ["ns-home"],
+                "wire": "sample/1",
+                "decoder": "sample-dec/1",
+                "semantics": "Alpha semantic hypergraph",
+                "access_policy": "home-only",
+                "coverage": "home/main",
+                "required_uses": ["joint"],
+                "predecessor": None,
+                "retirement": None,
+            },
+        ],
+    }
+    specs = inc.catalog_index_specs(registry, "ns-home")
+    assert specs == [
+        {"index_id": "sample-alpha-v1", "kind": "Graph", "description": "Alpha semantic hypergraph"},
+        {"index_id": "sample-beta-v1", "kind": "Graph", "description": "Beta semantic hypergraph"},
+    ]
+
+    # Prefer native declare_indexes endpoint when available on the store client.
+    calls = []
+
+    class NativeStore:
+        def declare_indexes(self, ns, items):
+            calls.append((ns, list(items)))
+            return {"namespace": ns, "schema_version": 2, "declared_indexes": list(items)}
+
+    res = inc.ensure_catalog_indexes(NativeStore(), "ns-home", specs)
+    assert res == {"namespace": "ns-home", "schema_version": 2, "declared_indexes": specs}
+    assert calls == [("ns-home", specs)]
+
+    # Fallback additive merge via get_collection + register_collection is idempotent and fail-closed on conflict.
+    class LegacyStore:
+        def __init__(self):
+            self.col = {
+                "namespace": "ns-home",
+                "store_profile": "Mixed",
+                "schema_version": 1,
+                "schema_bytes": "e30=",
+                "declared_indexes": [specs[0]],
+            }
+            self.writes = 0
+
+        def get_collection(self, ns):
+            return self.col if ns == "ns-home" else None
+
+        def register_collection(self, ns, **kwargs):
+            self.writes += 1
+            self.col = {
+                "namespace": ns,
+                "store_profile": kwargs["store_profile"],
+                "schema_version": kwargs["schema_version"],
+                "schema_bytes": "e30=",
+                "declared_indexes": list(kwargs["declared_indexes"]),
+            }
+            return self.col
+
+    legacy = LegacyStore()
+    updated = inc.ensure_catalog_indexes(legacy, "ns-home", specs)
+    assert updated["schema_version"] == 2
+    assert len(updated["declared_indexes"]) == 2
+    assert legacy.writes == 1
+    # Idempotent repeat makes zero writes.
+    again = inc.ensure_catalog_indexes(legacy, "ns-home", specs)
+    assert again["schema_version"] == 2
+    assert legacy.writes == 1
+    # Conflicting kind fails closed.
+    with pytest.raises(DomainSdkError, match="conflicting declared index"):
+        inc.ensure_catalog_indexes(
+            legacy,
+            "ns-home",
+            [{"index_id": "sample-alpha-v1", "kind": "Ordered", "description": "Conflict"}],
+        )
+

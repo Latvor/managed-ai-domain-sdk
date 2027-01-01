@@ -198,6 +198,13 @@ def verify_domain_pack(files: Mapping[str, bytes]) -> dict[str, Any]:
     return expected
 
 
+def declared_indexes_from_pack(files: Mapping[str, bytes]) -> list[dict[str, str]]:
+    """Verify a domain pack and return its canonical Membus `declared_indexes` specs."""
+    verify_domain_pack(files)
+    binding = validate_binding_document(strict_json_loads(files[_BINDING], label=_BINDING))
+    return [dict(spec) for spec in binding.get("declared_indexes", ())]
+
+
 def write_domain_pack(repo: Path, commit: str, destination: Path) -> dict[str, Any]:
     """Create a new directory and write the manifest last as the completion marker."""
     files = build_domain_pack(repo, commit)
