@@ -19,6 +19,7 @@ from .model import (
     Document,
     Pack,
     Posting,
+    Resolve,
     digest,
     encode,
     occurrence,
@@ -135,6 +136,10 @@ class Projection:
     call. The parity reader independently compares legacy answers and denials.
     Its proof binds the ordered metadata stream, mode, generation, source cut
     and complete positions for the legacy reader and every supported index.
+    retained_basis maps each verified source occurrence to a citation lookup.
+    The receiver must guard retained records and access with the cut. Historical
+    matches establish structure only. Omit the factory to read current heads.
+
     A failed build leaves the scope fenced. Only derived keys may be withdrawn.
     """
 
@@ -147,8 +152,10 @@ class Projection:
         *,
         publication: Any,
         pack: Pack,
+        retained_basis: Callable[[tuple[Any, ...]], Resolve] | None = None,
     ) -> None:
         self.pack = pack
+        self.retained_basis = retained_basis
         self.publication = publication
         self.store, self.mount = store, mount
         self.ns, self.check_cut, self.parity = mount.namespace, check_cut, parity
@@ -314,9 +321,10 @@ class Projection:
         prior = self._get(self.pack.prefix + "head/" + a)
         old = strict_json(prior.value) if prior else {}
         prior_g = old.get("prior_G") if old.get("G") == g else old.get("G")
-        inventory, records = stream(
-            source, self.store.get_record, indexes, self.publication, self.pack
+        resolve = (
+            self.store.get_record if self.retained_basis is None else self.retained_basis(tuple(o))
         )
+        inventory, records = stream(source, resolve, indexes, self.publication, self.pack)
         directory: dict[tuple[str, str], list[list[Any]]] = defaultdict(list)
         counts = dict.fromkeys(indexes, 0)
         parts: list[list[Any]] = []

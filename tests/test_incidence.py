@@ -178,7 +178,9 @@ def proof(m, expected, names):
     )
 
 
-def projection(store, sources, reg=None, *, pack=PACK, ns="left", cut=None, limit=9600):
+def projection(
+    store, sources, reg=None, *, pack=PACK, ns="left", cut=None, limit=9600, retained_basis=None
+):
     if reg is None:
         reg = registry(
             definition("alpha"),
@@ -208,6 +210,7 @@ def projection(store, sources, reg=None, *, pack=PACK, ns="left", cut=None, limi
         lambda m, e: proof(m, e, names),
         publication=FixtureWire,
         pack=pack,
+        retained_basis=retained_basis,
     )
 
 
@@ -239,6 +242,43 @@ def example():
     ]
     owner = store.source("left", "one", dict(sets=sets, extensions=OPAQUE), pins, edges)
     return store, owner, target
+
+
+def test_retained_basis_is_scoped_to_each_source_and_fails_closed():
+    store, first, old = example()
+    new = store.source("remote", "t", {"x/y": [True, None]})
+    row = json.loads(first.value)
+    edition = inc.occurrence(new, FixtureWire)
+    pins = [dict(pin, **dict(zip(inc.EDITION, edition, strict=True))) for pin in row["basis"]]
+    second = store.source("left", "two", row["content"], pins, row["relations"])
+    retained = {
+        tuple(inc.occurrence(first, FixtureWire)): old,
+        tuple(inc.occurrence(second, FixtureWire)): new,
+    }
+
+    def factory(owner):
+        def resolve(ns, key):
+            assert (ns, key) == ("remote", "records/t")
+            return retained.get(owner)
+
+        return resolve
+
+    view = projection(store, [first, second], retained_basis=factory)
+    view.build(view.fence())
+    assert len(view.read(("remote", "t"), inc.occurrence(old, FixtureWire))) == 6
+    assert len(view.read(("remote", "t"), edition)) == 6
+
+    key = tuple(inc.occurrence(second, FixtureWire))
+    del retained[key]
+    with pytest.raises(DomainSdkError, match="owner unavailable"):
+        view.read()
+    retained[key] = old
+    with pytest.raises(DomainSdkError, match="target edition differs"):
+        view.read()
+    retained[key] = new
+    store.source("left", "one", {})
+    with pytest.raises(DomainSdkError, match="stale source"):
+        view.read()
 
 
 def test_lossless_open_indexes_directory_empty_partition_and_withdrawal():
