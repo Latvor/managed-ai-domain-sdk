@@ -491,3 +491,101 @@ def test_lost_root_guard_at_ready_leaves_projection_fenced():
     assert store.get_record("left", view.watermark) == fence
     with pytest.raises(DomainSdkError, match="building"):
         view.read()
+
+
+@pytest.mark.parametrize(
+    "forbidden",
+    [
+        "code-graph-health-witness-v2",
+        "business-graph-health-witness-v3",
+        "products-claim-health-v2",
+        "presentation-claim-health",
+        "graph-flow-barriers",
+        "graph-flow-barrier-proposal",
+        "graph-flow-signals",
+        "codegraph-main-manifest",
+        "codegraph-manifest",
+        "mv-main-manifest",
+        "module-heads-main-manifest",
+        "code-incidence-premise-v1",
+        "business-incidence-operand-v1",
+        "repo-demo:code-graph-health-witness-v2",
+        "records/graph-flow-barriers",
+    ],
+)
+def test_is_forbidden_assertion_target_blocks_witnesses_barriers_manifests_and_stubs(forbidden):
+    assert inc.is_forbidden_assertion_target(forbidden) is True
+    assert inc.is_forbidden_assertion_target("opaque-alias", forbidden) is True
+
+
+def test_is_forbidden_assertion_target_permits_genuine_domain_records():
+    for allowed in (
+        "mod-coordination-graph_witness-py",
+        "business-26858bc064c1-acceptance",
+        "fixture-source",
+        "operation",
+        "t",
+    ):
+        assert inc.is_forbidden_assertion_target(allowed, "domain-record") is False
+
+
+def test_pack_verify_and_stream_forbid_circular_basis_relations_and_kinds():
+    store, owner, _ = example()
+    permissive_pack = inc.Pack(
+        "joint/v1/",
+        "slots/1",
+        "reader/1",
+        lambda row: row["content"].get("sets", []),
+        lambda row, resolve: True,
+        frozenset({"alpha"}),
+    )
+
+    # 1. Forbidden target ID in basis is refused directly by Pack.verify() and stream().
+    for bad_id in (
+        "business-graph-health-witness-v3",
+        "products-claim-health-v2",
+        "graph-flow-barriers",
+        "codegraph-main-manifest",
+        "mv-main-manifest",
+        "module-heads-main-manifest",
+        "code-incidence-premise-v1",
+        "code-incidence-operand-v1",
+    ):
+        bad_target = store.source("remote", bad_id, {"x/y": [None, False]})
+        bad_occ = inc.occurrence(bad_target, FixtureWire)
+        row = json.loads(owner.value)
+        row["basis"][0].update(zip(inc.EDITION, bad_occ, strict=True))
+        with pytest.raises(DomainSdkError, match="circular or forbidden assertion target"):
+            permissive_pack.verify(row, store.get_record)
+        bad_owner = store.seed("left", "records/one", row)
+        with pytest.raises(DomainSdkError, match="circular or forbidden assertion target"):
+            inc.stream(bad_owner, store.get_record, {"alpha": {}}, FixtureWire, permissive_pack)
+
+    # 2. Forbidden target smuggled only in relations is also refused by Pack.verify().
+    row_rel = json.loads(owner.value)
+    row_rel["relations"][0]["target"] = "remote:graph-flow-barriers"
+    with pytest.raises(DomainSdkError, match="circular or forbidden assertion target"):
+        permissive_pack.verify(row_rel, store.get_record)
+
+    # 3. Aliased record whose stored kind is a health witness is refused via resolve() in Pack.verify().
+    alias_doc = dict(
+        id="innocent-alias",
+        kind="code-graph-health-witness",
+        active=True,
+        revision=1,
+        sha256=inc.digest({"x/y": [None, False]}),
+        content={"x/y": [None, False]},
+        basis=[],
+        relations=[],
+    )
+    alias_rec = store.seed("remote", "records/innocent-alias", alias_doc)
+    alias_occ = inc.occurrence(alias_rec, FixtureWire)
+    row_alias = json.loads(owner.value)
+    row_alias["basis"][0].update(zip(inc.EDITION, alias_occ, strict=True))
+    with pytest.raises(DomainSdkError, match="circular or forbidden assertion target"):
+        permissive_pack.verify(row_alias, store.get_record)
+
+    # 4. dataclasses.replace() preserves the anti-circularity wrapper without double-wrapping.
+    replaced = replace(permissive_pack, required_indexes=frozenset())
+    with pytest.raises(DomainSdkError, match="circular or forbidden assertion target"):
+        replaced.verify(row_alias, store.get_record)

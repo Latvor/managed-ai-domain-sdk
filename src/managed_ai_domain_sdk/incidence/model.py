@@ -18,6 +18,129 @@ type Document = dict[str, Any]
 type Resolve = Callable[[str, str], Any]
 type Posting = tuple[bytes, int, int, Any, list[Any]]
 
+_FORBIDDEN_ASSERTION_TARGET_EXACT = frozenset(
+    {
+        "graph-flow-barriers",
+        "graph-flow-barrier-proposal",
+        "graph-flow-signals",
+        "codegraph-main-manifest",
+        "codegraph-manifest",
+        "mv-main-manifest",
+        "module-heads-main-manifest",
+        "health-witness",
+        "graph-health-witness",
+        "claim-health",
+    }
+)
+_FORBIDDEN_ASSERTION_TARGET_RE = re.compile(
+    r"(?:^|-|/)(?:health-witness|claim-health|incidence-premise|incidence-operand)(?:$|-|/)"
+)
+
+
+def _normalize_target_id(value: str) -> str:
+    cleaned = value.strip()
+    if ":" in cleaned:
+        cleaned = cleaned.rsplit(":", 1)[-1]
+    if cleaned.startswith("records/"):
+        cleaned = cleaned.removeprefix("records/")
+    return cleaned.lower()
+
+
+def is_forbidden_assertion_target(target_id: str, target_kind: str | None = None) -> bool:
+    """Forbid domain semantic assertions from citing witnesses, barriers, manifests, or stubs."""
+    for raw in (target_id, target_kind):
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        norm = _normalize_target_id(raw)
+        if norm in _FORBIDDEN_ASSERTION_TARGET_EXACT or _FORBIDDEN_ASSERTION_TARGET_RE.search(
+            norm
+        ):
+            return True
+    return False
+
+
+def _record_kind(entry: Any) -> str | None:
+    if entry is None:
+        return None
+    raw = getattr(entry, "value", None)
+    if not isinstance(raw, (bytes, bytearray, str)):
+        return None
+    try:
+        doc = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if isinstance(doc, dict):
+        kind = doc.get("kind")
+        return kind if isinstance(kind, str) else None
+    return None
+
+
+def forbidden_assertion_targets(
+    row: Mapping[str, Any],
+    resolve: Resolve | None = None,
+    *,
+    default_namespace: str | None = None,
+) -> list[str]:
+    """Return all circular/forbidden target identifiers found in an assertion's basis or relations."""
+    hits: list[str] = []
+    checked: dict[tuple[str, str], str | None] = {}
+
+    def _kind_for(ns: str | None, ident: str) -> str | None:
+        if resolve is None or not ns:
+            return None
+        key = (ns, ident)
+        if key not in checked:
+            checked[key] = _record_kind(resolve(ns, "records/" + ident))
+        return checked[key]
+
+    basis = row.get("basis")
+    if isinstance(basis, (list, tuple)):
+        for pin in basis:
+            if not isinstance(pin, Mapping):
+                continue
+            ident = pin.get("id")
+            ns = pin.get("namespace") if isinstance(pin.get("namespace"), str) else default_namespace
+            if not isinstance(ident, str) or not ident.strip():
+                continue
+            if is_forbidden_assertion_target(ident):
+                hits.append(f"basis:{ident}")
+                continue
+            kind = _kind_for(ns, ident)
+            if is_forbidden_assertion_target(ident, kind):
+                hits.append(f"basis:{ident}({kind})")
+
+    relations = row.get("relations")
+    if isinstance(relations, (list, tuple)):
+        for rel in relations:
+            if not isinstance(rel, Mapping):
+                continue
+            target = rel.get("target")
+            if not isinstance(target, str) or not target.strip():
+                continue
+            if is_forbidden_assertion_target(target):
+                hits.append(f"relation:{target}")
+                continue
+            if ":" in target:
+                r_ns, r_id = target.split(":", 1)
+            else:
+                r_ns, r_id = default_namespace, target
+            r_id = r_id.removeprefix("records/")
+            kind = _kind_for(r_ns, r_id)
+            if is_forbidden_assertion_target(r_id, kind):
+                hits.append(f"relation:{target}({kind})")
+    return hits
+
+
+def require_non_circular_assertion(
+    row: Mapping[str, Any],
+    resolve: Resolve | None = None,
+    *,
+    default_namespace: str | None = None,
+) -> None:
+    """Fail closed if an assertion cites health witnesses, barriers, manifests, or synthetic stubs."""
+    hits = forbidden_assertion_targets(row, resolve, default_namespace=default_namespace)
+    require(not hits, f"circular or forbidden assertion target: {', '.join(hits)}")
+
 
 @dataclass(frozen=True)
 class Pack:
@@ -45,6 +168,16 @@ class Pack:
             "invalid derived prefix",
         )
         require(text(self.wire) and text(self.decoder), "missing registry codec")
+        require(callable(self.verify), "missing pack verifier")
+        if not getattr(self.verify, "_sdk_anti_circularity_wrapped", False):
+            inner = self.verify
+
+            def _guarded_verify(row: Document, resolve: Resolve) -> object:
+                require_non_circular_assertion(row, resolve)
+                return inner(row, resolve)
+
+            _guarded_verify._sdk_anti_circularity_wrapped = True  # type: ignore[attr-defined]
+            object.__setattr__(self, "verify", _guarded_verify)
 
 
 def require(condition: object, message: str) -> None:
@@ -230,6 +363,10 @@ def stream(
         coordinate = [pin[k] for k in EDITION]
         target = lookup(pin["namespace"], "records/" + pin["id"])
         document, actual = _record(target, publication)
+        require(
+            not is_forbidden_assertion_target(pin["id"], document.get("kind")),
+            f"circular or forbidden assertion target: {pin['id']}",
+        )
         require(encode(actual) == encode(coordinate), "target edition differs")
         _extent(document, pin["locator"])
         vertices.append([coordinate, pin["locator"]])
