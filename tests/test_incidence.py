@@ -710,3 +710,25 @@ def test_option_b_home_only_relations_for_cross_namespace_basis_pins():
     )
     with pytest.raises(DomainSdkError, match="circular or forbidden assertion target"):
         inc.stream(owner_circular, store.get_record, {"alpha": {}}, FixtureWire, home_only_pack)
+
+
+def test_forbidden_assertion_targets_block_aisb_and_media_witnesses_and_stubs():
+    for target in (
+        "aisb-discovery-residual-witness",
+        "media-rendered-readback",
+        "aisb-incidence-model-v1",
+        "aisb-incidence-policy-v1",
+        "media-incidence-premise-v1",
+        "repo-managed-ai-domain-media:records/media-rendered-readback",
+    ):
+        assert inc.is_forbidden_assertion_target(target) is True
+        with pytest.raises(DomainSdkError, match="circular or forbidden assertion target"):
+            inc.require_non_circular_assertion({"basis": [{"id": target}], "relations": []})
+    for allowed in (
+        "discovery-residual-semantic-graph-input",
+        "art-brief-rva16",
+        "media-canvas-export-oulipoly-brand-assets",
+        "aisb-verification-output-600a342df405",
+    ):
+        assert inc.is_forbidden_assertion_target(allowed) is False
+

@@ -30,10 +30,12 @@ _FORBIDDEN_ASSERTION_TARGET_EXACT = frozenset(
         "health-witness",
         "graph-health-witness",
         "claim-health",
+        "aisb-discovery-residual-witness",
+        "media-rendered-readback",
     }
 )
 _FORBIDDEN_ASSERTION_TARGET_RE = re.compile(
-    r"(?:^|-|/)(?:health-witness|claim-health|incidence-premise|incidence-operand)(?:$|-|/)"
+    r"(?:^|-|/)(?:health-witness|residual-witness|claim-health|rendered-readback|incidence-premise|incidence-operand|incidence-model|incidence-policy)(?:$|-|/)"
 )
 
 
