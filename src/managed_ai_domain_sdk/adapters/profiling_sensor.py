@@ -49,7 +49,7 @@ def invoke_profiling_sensor_discovery(
     profiling_cli: Path | None = None,
     allowed_operations: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Delegate to `profiling.py sensor-discovery <op>` with CREATE_NO_WINDOW and strict JSON."""
+    """Run sensor-discovery in-process by default, or delegate to an explicit `profiling_cli`."""
     require(
         isinstance(operation, str) and bool(_OPERATION_RE.match(operation)),
         f"unsupported sensor-discovery operation {operation!r}",
@@ -60,11 +60,22 @@ def invoke_profiling_sensor_discovery(
             f"unsupported sensor-discovery operation {operation!r}",
         )
     label = f"profiling sensor-discovery {operation}"
-    cli = profiling_cli or locate_profiling_cli()
+    if profiling_cli is None:
+        from ..sensor_discovery import cli as sd_cli
+
+        try:
+            code, result = sd_cli.dispatch_operation(operation, list(extra_args))
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            raise DomainSdkError(f"{label}: in-process probe failed ({exc})") from exc
+        require(code == 0, f"{label}: probe failed (exit {code})")
+        require(isinstance(result, dict) and bool(result), f"{label}: empty probe output")
+        if operation == "self-check":
+            require(result.get("all_passed") is True, f"{label}: probe failed self-check")
+        return result
+    cli = profiling_cli
     require(
-        cli is not None and cli.is_file(), f"{label}: profiling.py not found; set PROFILING_CLI"
+        cli.is_file(), f"{label}: profiling.py not found; set PROFILING_CLI"
     )
-    assert cli is not None
     try:
         proc = subprocess.run(
             [
@@ -90,7 +101,7 @@ def invoke_profiling_sensor_discovery(
     )
     require(bool(proc.stdout.strip()), f"{label}: empty probe output")
     try:
-        result: dict[str, Any] = strict_json_loads(proc.stdout)
+        result = strict_json_loads(proc.stdout)
     except DomainSdkError as exc:
         raise DomainSdkError(f"{label}: invalid probe output ({exc})") from exc
     require(bool(result), f"{label}: empty probe output")

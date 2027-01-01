@@ -1,0 +1,394 @@
+{
+  "format": "metric-discovery/1",
+  "human": {},
+  "hypotheses": {
+    "ACCS": {
+      "construct": "in-between motion keeps identity, lineage, anchor and causal order",
+      "counter_metric": "continuity",
+      "targets": [
+        "view-switch-cut",
+        "lineage-undeclared",
+        "zoom-anchor-dropped"
+      ]
+    },
+    "MCR": {
+      "construct": "human views prioritise movement over raw detail",
+      "counter_metric": "canvas",
+      "targets": [
+        "raw-proof-default-on",
+        "chrome-3-to-9"
+      ]
+    },
+    "PLVP": {
+      "construct": "the landing replay shows exactly what the product captured",
+      "counter_metric": "ACCS",
+      "targets": [
+        "camera-curve-900ms",
+        "stale-bundle"
+      ]
+    },
+    "TTS": {
+      "construct": "a smell is spotted faster in the animated explanation than in the raw diff",
+      "counter_metric": "MCR",
+      "targets": [
+        "text-encoded-smell"
+      ]
+    },
+    "VCHS": {
+      "construct": "layers keep their own channels and the rendered hierarchy follows intent",
+      "counter_metric": "canvas",
+      "targets": [
+        "heat-on-maturity-channel",
+        "ambient-motion"
+      ]
+    }
+  },
+  "interventions": [
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "bundle": "f51cb5b052b2fdd6b5f892043a6a52505b7e076e6e493ae6df16908586c245c4",
+      "factor": "view-switch-cut",
+      "vector": {
+        "ACCS": 0.5522,
+        "MCR": 2.9,
+        "MCR_median": 7.81,
+        "PLVP": 1.0,
+        "TTS": 785.0,
+        "VCHS": 0.9968,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "bundle": "fcc93c3cb61c263936119c6fa2a201864dcbbc7cddb30e8ca2daa315016a31a6",
+      "factor": "lineage-undeclared",
+      "vector": {
+        "ACCS": 0.8881,
+        "MCR": 2.9,
+        "MCR_median": 7.81,
+        "PLVP": 1.0,
+        "TTS": 785.0,
+        "VCHS": 0.9968,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "bundle": "27bcde077b71a69375365fbb0f49d0dc7c8427162f763d682421c92eb09f366b",
+      "factor": "zoom-anchor-dropped",
+      "vector": {
+        "ACCS": 0.9403,
+        "MCR": 2.9,
+        "MCR_median": 7.81,
+        "PLVP": 1.0,
+        "TTS": 785.0,
+        "VCHS": 0.9968,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "bundle": "4adbf7b8fc90fbb65f9c6c7def8963f3dc1aa40e088287ff49d48ae05664f484",
+      "factor": "raw-proof-default-on",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 0.42,
+        "MCR_median": 1.0,
+        "PLVP": 1.0,
+        "TTS": 785.0,
+        "VCHS": 0.9968,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "bundle": "ea0a5ff85e18b4daad4abcccfb655c8a7c35e61a4797d34b80c923fef3913b30",
+      "factor": "chrome-3-to-9",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 1.1,
+        "MCR_median": 2.6,
+        "PLVP": 1.0,
+        "TTS": 785.0,
+        "VCHS": 0.9968,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "bundle": "1baf7f4a606f36b86c356c4d38df8bd9cee73cc9683c314bcbce7dcdb19e4a23",
+      "factor": "text-encoded-smell",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 2.9,
+        "MCR_median": 7.81,
+        "PLVP": 1.0,
+        "TTS": 2890.0,
+        "VCHS": 0.9968,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "bundle": "b5ff24701e56e0b2b4faefdb68f7d5729096e71f86fd05291360ed37ff9b6e52",
+      "factor": "heat-on-maturity-channel",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 2.9,
+        "MCR_median": 7.81,
+        "PLVP": 1.0,
+        "TTS": 785.0,
+        "VCHS": 0.9539,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "bundle": "06e1899c687372ee722e79b2307007b4062bc68bb9e78b2adf94f809d17b1a69",
+      "factor": "ambient-motion",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 2.9,
+        "MCR_median": 7.81,
+        "PLVP": 1.0,
+        "TTS": 785.0,
+        "VCHS": 0.9246,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "bundle": "71084c5fd5128e9b533319b1edaa1785d3b62f1df81a12750c76ebabbd9010c2",
+      "factor": "camera-curve-900ms",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 2.9,
+        "MCR_median": 7.81,
+        "PLVP": 0.582973,
+        "TTS": 785.0,
+        "VCHS": 0.9968,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "bundle": "18ae2da1c1b665ee405fe8a09d68b5ea5f31fa179ca839de0b9376590bfd5d94",
+      "factor": "stale-bundle",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 2.9,
+        "MCR_median": 7.81,
+        "PLVP": 0.932414,
+        "TTS": 785.0,
+        "VCHS": 0.9968,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    }
+  ],
+  "invariance": [
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "probe": "relabel-ids",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 2.9,
+        "MCR_median": 7.81,
+        "PLVP": 1.0,
+        "TTS": 785.0,
+        "VCHS": 0.9968,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "probe": "translate-world",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 2.9,
+        "MCR_median": 7.81,
+        "PLVP": 1.0,
+        "TTS": 785.0,
+        "VCHS": 0.9968,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    }
+  ],
+  "jitter": [
+    {
+      "base": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "vectors": [
+        {
+          "ACCS": 1.0,
+          "MCR": 2.904,
+          "MCR_median": 7.81,
+          "PLVP": 1.0,
+          "TTS": 785.0,
+          "VCHS": 0.9968,
+          "canvas": 1.0,
+          "continuity": 1.0
+        },
+        {
+          "ACCS": 1.0,
+          "MCR": 2.897,
+          "MCR_median": 7.81,
+          "PLVP": 1.0,
+          "TTS": 785.0,
+          "VCHS": 0.9969,
+          "canvas": 1.0,
+          "continuity": 1.0
+        },
+        {
+          "ACCS": 1.0,
+          "MCR": 2.9019999999999997,
+          "MCR_median": 7.81,
+          "PLVP": 1.0,
+          "TTS": 785.0,
+          "VCHS": 0.9966,
+          "canvas": 1.0,
+          "continuity": 1.0
+        },
+        {
+          "ACCS": 1.0,
+          "MCR": 2.899,
+          "MCR_median": 7.81,
+          "PLVP": 1.0,
+          "TTS": 785.0,
+          "VCHS": 0.9969,
+          "canvas": 1.0,
+          "continuity": 1.0
+        },
+        {
+          "ACCS": 1.0,
+          "MCR": 2.9,
+          "MCR_median": 7.81,
+          "PLVP": 1.0,
+          "TTS": 785.0,
+          "VCHS": 0.9968,
+          "canvas": 1.0,
+          "continuity": 1.0
+        }
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "authentic": true,
+      "bundle": "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6",
+      "release": "r1",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 2.9,
+        "MCR_median": 7.81,
+        "PLVP": 1.0,
+        "TTS": 785.0,
+        "VCHS": 0.9968,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "authentic": true,
+      "bundle": "d1d341b4a47a75427ea31663f27c2bedd530f7bb44226eb467cb9145c935dee4",
+      "release": "r1",
+      "vector": {
+        "ACCS": 0.99,
+        "MCR": 3.4,
+        "MCR_median": 7.2,
+        "PLVP": 1.0,
+        "TTS": 805.0,
+        "VCHS": 0.9921,
+        "canvas": 0.9375,
+        "continuity": 1.0
+      }
+    },
+    {
+      "authentic": true,
+      "bundle": "81931cdbe7de454d541ac7860c19e675bcc86438d8c42fdca97349003a806632",
+      "release": "r2",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 3.1,
+        "MCR_median": 8.05,
+        "PLVP": 1.0,
+        "TTS": 790.0,
+        "VCHS": 0.995,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    },
+    {
+      "authentic": true,
+      "bundle": "77713e2235308c370ef94a61bb3eefeb5222771918585d35cf71f5b62d4da746",
+      "release": "r2",
+      "vector": {
+        "ACCS": 0.98,
+        "MCR": 2.95,
+        "MCR_median": 7.66,
+        "PLVP": 1.0,
+        "TTS": 800.0,
+        "VCHS": 0.9975,
+        "canvas": 1.0,
+        "continuity": 0.98
+      }
+    },
+    {
+      "authentic": true,
+      "bundle": "ff796c5de88e7b7bc968bf7838737bb0ba102b9257c295aead475c5ee286f86d",
+      "release": "r3",
+      "vector": {
+        "ACCS": 1.0,
+        "MCR": 3.25,
+        "MCR_median": 7.95,
+        "PLVP": 1.0,
+        "TTS": 780.0,
+        "VCHS": 0.994,
+        "canvas": 0.9375,
+        "continuity": 1.0
+      }
+    },
+    {
+      "authentic": true,
+      "bundle": "28f994e2c41feb6a1065bff5673cd6ba9dec4f3822801a546332e2469b6ba145",
+      "release": "r3",
+      "vector": {
+        "ACCS": 0.995,
+        "MCR": 3.05,
+        "MCR_median": 7.7,
+        "PLVP": 1.0,
+        "TTS": 795.0,
+        "VCHS": 0.999,
+        "canvas": 1.0,
+        "continuity": 1.0
+      }
+    }
+  ],
+  "releases": [
+    {
+      "false_holds": {},
+      "flagged": [],
+      "id": "r1"
+    },
+    {
+      "false_holds": {},
+      "flagged": [],
+      "id": "r2"
+    },
+    {
+      "false_holds": {},
+      "flagged": [],
+      "id": "r3"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "discovery": {
+    "path": "discovery.json",
+    "sha256": "57ff3c1c83c1b807e74f8d6cb07176a7c3b09d80d6a4999a4c5b1253f3c23c80"
+  },
+  "discovery_report": {
+    "path": "discovery_report.json",
+    "sha256": "dc5157ccbc4bb5d8a539858868196c677e6a0e89dd8ed5ed9e92d3ebb7950014"
+  },
+  "format": "metric-studio-inputs/1",
+  "qualifications": [
+    {
+      "path": "qualification_3bdb33b.json",
+      "sha256": "a7c5aacca24fd7c923e2bea24aef626e0c86987c9a585f3e61e2cd0a0b528c3d"
+    }
+  ],
+  "receipt": {
+    "path": "receipt_3bdb33b.json",
+    "sha256": "5e37990cd4003b80bbb87c93abdefd3502e03260cfb9b1cea4f2656f3f8b7fe4"
+  },
+  "registry": {
+    "path": "registry.json",
+    "sha256": "e9b2b32e37b65cec3a82421019e4bc83447bea6deb5ce2cc0be9cd0053f65567"
+  },
+  "release_id": "3bdb33b"
+}

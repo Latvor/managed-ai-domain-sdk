@@ -1,0 +1,21 @@
+{
+  "decision": "hold",
+  "discovery": {
+    "modes": {
+      "ACCS": "shadow",
+      "MCR": "shadow",
+      "PLVP": "gate",
+      "TTS": "shadow",
+      "VCHS": "shadow"
+    },
+    "path": "discovery.json",
+    "sha256": "57ff3c1c83c1b807e74f8d6cb07176a7c3b09d80d6a4999a4c5b1253f3c23c80"
+  },
+  "exit_code": 1,
+  "failed_checks": [
+    "parity:plvp",
+    "canvas:guided_tour"
+  ],
+  "format": "profiling-promotion-gate/1",
+  "receipt_sha256": "89d776a087b2671144e597ddb9fb30af3b68af000f5f2944328eb43897554c8b"
+}

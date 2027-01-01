@@ -1,0 +1,215 @@
+{
+  "candidate": [
+    "ACCS",
+    "MCR",
+    "TTS",
+    "VCHS"
+  ],
+  "evidence": {
+    "browser": "chromium",
+    "captured_at": "2026-12-02T00:00:00Z",
+    "origin": "https://example.test",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "viewport": {
+      "height": 800,
+      "width": 1280
+    }
+  },
+  "format": "live-capture-qualification/1",
+  "gating": [
+    "PLVP",
+    "frontier_goals",
+    "guided_tour"
+  ],
+  "modes": {
+    "ACCS": "shadow",
+    "MCR": "shadow",
+    "PLVP": "gate",
+    "TTS": "shadow",
+    "VCHS": "shadow",
+    "frontier_goals": "gate",
+    "guided_tour": "gate"
+  },
+  "product": {
+    "format": "product-capture/1",
+    "sources": []
+  },
+  "qualified": false,
+  "routes": [
+    {
+      "assets": [],
+      "checks": {
+        "ACCS": {
+          "coherence": 0.667,
+          "flags": {},
+          "mode": "shadow",
+          "status": "pass",
+          "transitions": [
+            {
+              "coherence": 0.667,
+              "id": "split-play"
+            }
+          ],
+          "value": 1.0
+        },
+        "MCR": {
+          "flags": {
+            "chrome_motion": [
+              "change:panel:5"
+            ],
+            "clutter_dominates": [
+              "change",
+              "change-smell",
+              "hotspots",
+              "task"
+            ]
+          },
+          "median": 1.0598,
+          "mode": "shadow",
+          "scenes": [
+            {
+              "mcr": 0.1774,
+              "scene": "change"
+            }
+          ],
+          "status": "flagged",
+          "value": 0.1774
+        },
+        "PLVP": {
+          "flags": {
+            "inbetween_drift": [
+              "merge-play",
+              "merge-toggle"
+            ],
+            "motion_token_drift": [
+              "split-play",
+              "split-toggle"
+            ]
+          },
+          "inbetween": 0.4595,
+          "mode": "gate",
+          "motion": 0.3144,
+          "scenes": 1.0,
+          "status": "hold",
+          "value": 0.144467
+        },
+        "TTS": {
+          "flags": {
+            "smell_not_preattentive": [
+              "smell-hardcoded-logic",
+              "smell-wrong-layer"
+            ],
+            "weak_visual_advantage": [
+              "smell-hardcoded-logic",
+              "smell-wrong-layer"
+            ]
+          },
+          "min_speedup": 1.493056,
+          "mode": "shadow",
+          "smells": [
+            {
+              "class": "outline",
+              "diff_lines": 3,
+              "distractors": 37,
+              "scene": "change-smell",
+              "smell": "smell-hardcoded-logic",
+              "speedup": 1.493056,
+              "tts_diff_ms": 2150.0,
+              "tts_visual_ms": 1440.0,
+              "words": 0
+            },
+            {
+              "class": "outline",
+              "diff_lines": 3,
+              "distractors": 37,
+              "scene": "change-smell",
+              "smell": "smell-wrong-layer",
+              "speedup": 1.493056,
+              "tts_diff_ms": 2150.0,
+              "tts_visual_ms": 1440.0,
+              "words": 0
+            }
+          ],
+          "status": "flagged",
+          "unit": "ms",
+          "value": 1440.0
+        },
+        "VCHS": {
+          "flags": {
+            "ambient_motion": [
+              "change",
+              "task"
+            ],
+            "channel_mud": [
+              "task:a|b"
+            ]
+          },
+          "mode": "shadow",
+          "parts": {
+            "calm": 0.9486,
+            "exclusivity": 0.9665,
+            "hierarchy": 0.4676,
+            "maturity": 1.0
+          },
+          "scenes": [
+            {
+              "rank_rho": -0.714,
+              "scene": "task"
+            }
+          ],
+          "status": "flagged",
+          "value": 0.845675
+        },
+        "frontier_goals": {
+          "flags": {},
+          "mode": "gate",
+          "status": "pass",
+          "value": 1.0
+        },
+        "guided_tour": {
+          "flags": {
+            "tour_without_exit": [
+              "L_control_pilot"
+            ]
+          },
+          "mode": "gate",
+          "status": "hold",
+          "value": 0.875
+        }
+      },
+      "html": {
+        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "route": "/",
+      "url": "https://example.test/"
+    }
+  ],
+  "status": "hold",
+  "suite": {
+    "id": "release-3bdb33b",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "summary": {
+    "ACCS": {
+      "/": "pass"
+    },
+    "MCR": {
+      "/": "flagged"
+    },
+    "PLVP": {
+      "/": "hold"
+    },
+    "TTS": {
+      "/": "flagged"
+    },
+    "VCHS": {
+      "/": "flagged"
+    },
+    "frontier_goals": {
+      "/": "pass"
+    },
+    "guided_tour": {
+      "/": "hold"
+    }
+  }
+}

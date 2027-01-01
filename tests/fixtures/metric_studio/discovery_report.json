@@ -1,0 +1,485 @@
+{
+  "bundles": [
+    "28f994e2c41feb6a1065bff5673cd6ba9dec4f3822801a546332e2469b6ba145",
+    "77713e2235308c370ef94a61bb3eefeb5222771918585d35cf71f5b62d4da746",
+    "81931cdbe7de454d541ac7860c19e675bcc86438d8c42fdca97349003a806632",
+    "d1d341b4a47a75427ea31663f27c2bedd530f7bb44226eb467cb9145c935dee4",
+    "ff796c5de88e7b7bc968bf7838737bb0ba102b9257c295aead475c5ee286f86d",
+    "ffa8f0f235edad8ba6c4c92d9b2e9b4b2c55a53252335d780bd287bdb8c350e6"
+  ],
+  "format": "metric-discovery-report/1",
+  "metrics": {
+    "ACCS": {
+      "authentic_percentile": 0.98,
+      "criteria": {
+        "S0": {
+          "hypothesis": {
+            "limit": null,
+            "observed": "in-between motion keeps identity, lineage, anchor and causal order",
+            "pass": true
+          }
+        },
+        "S1": {
+          "shadow": {
+            "limit": 1,
+            "observed": 6,
+            "pass": true
+          }
+        },
+        "S2": {
+          "invariance": {
+            "limit": 1e-09,
+            "observed": 0.0,
+            "pass": true,
+            "probes": 2
+          },
+          "jitter": {
+            "limit": 5.0,
+            "observed": 0.0,
+            "pass": true,
+            "unit": "sample sd"
+          },
+          "redundancy": {
+            "limit": 0.9,
+            "observed": 0.09599350721443346,
+            "pass": true,
+            "r": {
+              "MCR": -0.06790361934943362,
+              "MCR_median": -0.0948099130446068,
+              "PLVP": -0.07544158982068251,
+              "TTS": 0.0661486379521546,
+              "VCHS": -0.09599350721443346,
+              "canvas": -0.07790299207306121,
+              "continuity": -0.019396472982518457
+            },
+            "undetermined": []
+          },
+          "sensitivity": {
+            "interventions": 3,
+            "limit": 1.0,
+            "missed": [],
+            "observed": 1.0,
+            "pass": true
+          },
+          "specificity": {
+            "interventions": 7,
+            "limit": 0.9,
+            "moved": [],
+            "observed": 1.0,
+            "pass": true
+          }
+        },
+        "S3": {
+          "human": {
+            "limit": 8.0,
+            "observed": null,
+            "pass": false,
+            "reason": "no moderated sessions"
+          }
+        },
+        "S4": {
+          "releases": {
+            "false_holds": 0,
+            "limit": 2,
+            "observed": [
+              "r2",
+              "r3"
+            ],
+            "pass": false
+          }
+        }
+      },
+      "default_threshold": 0.95,
+      "demoted": false,
+      "direction": "higher",
+      "fast_path": false,
+      "mode": "shadow",
+      "provenance_classes": [
+        "product-capture"
+      ],
+      "stage": "S2",
+      "threshold": 0.95
+    },
+    "MCR": {
+      "authentic_percentile": 2.9,
+      "criteria": {
+        "S0": {
+          "hypothesis": {
+            "limit": null,
+            "observed": "human views prioritise movement over raw detail",
+            "pass": true
+          }
+        },
+        "S1": {
+          "shadow": {
+            "limit": 1,
+            "observed": 6,
+            "pass": true
+          }
+        },
+        "S2": {
+          "invariance": {
+            "limit": 1e-09,
+            "observed": 0.0,
+            "pass": true,
+            "probes": 2
+          },
+          "jitter": {
+            "limit": 5.0,
+            "observed": 0.002701851217221249,
+            "pass": true,
+            "unit": "sample sd"
+          },
+          "redundancy": {
+            "limit": 0.9,
+            "observed": 0.2682957206291349,
+            "pass": true,
+            "r": {
+              "ACCS": -0.06790361934943362,
+              "PLVP": -0.05065032264032447,
+              "TTS": 0.04663483413328045,
+              "VCHS": -0.0783471741346995,
+              "canvas": -0.2682957206291349,
+              "continuity": -0.06048584398443436
+            },
+            "undetermined": []
+          },
+          "sensitivity": {
+            "interventions": 2,
+            "limit": 1.0,
+            "missed": [],
+            "observed": 1.0,
+            "pass": true
+          },
+          "specificity": {
+            "interventions": 8,
+            "limit": 0.9,
+            "moved": [],
+            "observed": 1.0,
+            "pass": true
+          }
+        },
+        "S3": {
+          "human": {
+            "limit": 8.0,
+            "observed": null,
+            "pass": false,
+            "reason": "no moderated sessions"
+          }
+        },
+        "S4": {
+          "releases": {
+            "false_holds": 0,
+            "limit": 2,
+            "observed": [
+              "r2",
+              "r3"
+            ],
+            "pass": false
+          }
+        }
+      },
+      "default_threshold": 1.5,
+      "demoted": false,
+      "direction": "higher",
+      "fast_path": false,
+      "mode": "shadow",
+      "provenance_classes": [
+        "product-capture"
+      ],
+      "stage": "S2",
+      "threshold": 1.5
+    },
+    "PLVP": {
+      "authentic_percentile": 1.0,
+      "criteria": {
+        "S0": {
+          "hypothesis": {
+            "limit": null,
+            "observed": "the landing replay shows exactly what the product captured",
+            "pass": true
+          }
+        },
+        "S1": {
+          "shadow": {
+            "limit": 1,
+            "observed": 6,
+            "pass": true
+          }
+        },
+        "S2": {
+          "invariance": {
+            "limit": 1e-09,
+            "observed": 0.0,
+            "pass": true,
+            "probes": 2
+          },
+          "jitter": {
+            "limit": 5.0,
+            "observed": 0.0,
+            "pass": true,
+            "unit": "sample sd"
+          },
+          "redundancy": {
+            "limit": 0.9,
+            "observed": 0.078386137619937,
+            "pass": true,
+            "r": {
+              "ACCS": -0.07544158982068251,
+              "MCR": -0.05065032264032447,
+              "MCR_median": -0.078386137619937,
+              "TTS": 0.05368981084848092,
+              "VCHS": -0.07770753017923433,
+              "canvas": -0.07602125696006164,
+              "continuity": -0.052519230613336916
+            },
+            "undetermined": []
+          },
+          "sensitivity": {
+            "interventions": 2,
+            "limit": 1.0,
+            "missed": [],
+            "observed": 1.0,
+            "pass": true
+          },
+          "specificity": {
+            "interventions": 8,
+            "limit": 0.9,
+            "moved": [],
+            "observed": 1.0,
+            "pass": true
+          }
+        },
+        "S3": {
+          "skipped": {
+            "limit": null,
+            "observed": "fast path",
+            "pass": true
+          }
+        },
+        "S4": {
+          "skipped": {
+            "limit": null,
+            "observed": "fast path",
+            "pass": true
+          }
+        }
+      },
+      "default_threshold": 1.0,
+      "demoted": false,
+      "direction": "higher",
+      "fast_path": true,
+      "mode": "gate",
+      "provenance_classes": [
+        "product-capture"
+      ],
+      "stage": "S5",
+      "threshold": 1.0
+    },
+    "TTS": {
+      "authentic_percentile": 805.0,
+      "criteria": {
+        "S0": {
+          "hypothesis": {
+            "limit": null,
+            "observed": "a smell is spotted faster in the animated explanation than in the raw diff",
+            "pass": true
+          }
+        },
+        "S1": {
+          "shadow": {
+            "limit": 1,
+            "observed": 6,
+            "pass": true
+          }
+        },
+        "S2": {
+          "invariance": {
+            "limit": 1e-09,
+            "observed": 0.0,
+            "pass": true,
+            "probes": 2
+          },
+          "jitter": {
+            "limit": 5.0,
+            "observed": 0.0,
+            "pass": true,
+            "unit": "sample sd"
+          },
+          "redundancy": {
+            "limit": 0.9,
+            "observed": 0.06846147145251305,
+            "pass": true,
+            "r": {
+              "ACCS": 0.0661486379521546,
+              "MCR": 0.04663483413328045,
+              "MCR_median": 0.06846147145251305,
+              "PLVP": 0.05368981084848092,
+              "VCHS": 0.06841159856580736,
+              "canvas": 0.0618650774580599,
+              "continuity": 0.03901122466889628
+            },
+            "undetermined": []
+          },
+          "sensitivity": {
+            "interventions": 1,
+            "limit": 1.0,
+            "missed": [],
+            "observed": 1.0,
+            "pass": true
+          },
+          "specificity": {
+            "interventions": 9,
+            "limit": 0.9,
+            "moved": [],
+            "observed": 1.0,
+            "pass": true
+          }
+        },
+        "S3": {
+          "human": {
+            "limit": 8.0,
+            "observed": null,
+            "pass": false,
+            "reason": "no moderated sessions"
+          }
+        },
+        "S4": {
+          "releases": {
+            "false_holds": 0,
+            "limit": 2,
+            "observed": [
+              "r2",
+              "r3"
+            ],
+            "pass": false
+          }
+        }
+      },
+      "default_threshold": 1500.0,
+      "demoted": false,
+      "direction": "lower",
+      "fast_path": false,
+      "mode": "shadow",
+      "provenance_classes": [
+        "product-capture"
+      ],
+      "stage": "S2",
+      "threshold": 1500.0
+    },
+    "VCHS": {
+      "authentic_percentile": 0.9921,
+      "criteria": {
+        "S0": {
+          "hypothesis": {
+            "limit": null,
+            "observed": "layers keep their own channels and the rendered hierarchy follows intent",
+            "pass": true
+          }
+        },
+        "S1": {
+          "shadow": {
+            "limit": 1,
+            "observed": 6,
+            "pass": true
+          }
+        },
+        "S2": {
+          "invariance": {
+            "limit": 1e-09,
+            "observed": 0.0,
+            "pass": true,
+            "probes": 2
+          },
+          "jitter": {
+            "limit": 5.0,
+            "observed": 0.0001224744871391454,
+            "pass": true,
+            "unit": "sample sd"
+          },
+          "redundancy": {
+            "limit": 0.9,
+            "observed": 0.09780292452950536,
+            "pass": true,
+            "r": {
+              "ACCS": -0.09599350721443346,
+              "MCR": -0.0783471741346995,
+              "MCR_median": -0.09780292452950536,
+              "PLVP": -0.07770753017923433,
+              "TTS": 0.06841159856580736,
+              "canvas": -0.028243700920283384,
+              "continuity": -0.07616653969189767
+            },
+            "undetermined": []
+          },
+          "sensitivity": {
+            "interventions": 2,
+            "limit": 1.0,
+            "missed": [],
+            "observed": 1.0,
+            "pass": true
+          },
+          "specificity": {
+            "interventions": 8,
+            "limit": 0.9,
+            "moved": [],
+            "observed": 1.0,
+            "pass": true
+          }
+        },
+        "S3": {
+          "human": {
+            "limit": 8.0,
+            "observed": null,
+            "pass": false,
+            "reason": "no moderated sessions"
+          }
+        },
+        "S4": {
+          "releases": {
+            "false_holds": 0,
+            "limit": 2,
+            "observed": [
+              "r2",
+              "r3"
+            ],
+            "pass": false
+          }
+        }
+      },
+      "default_threshold": 0.9,
+      "demoted": false,
+      "direction": "higher",
+      "fast_path": false,
+      "mode": "shadow",
+      "provenance_classes": [
+        "product-capture"
+      ],
+      "stage": "S2",
+      "threshold": 0.9
+    }
+  },
+  "modes": {
+    "ACCS": "shadow",
+    "MCR": "shadow",
+    "PLVP": "gate",
+    "TTS": "shadow",
+    "VCHS": "shadow"
+  },
+  "policy": {
+    "advisory_releases": 2.0,
+    "invariance_tolerance": 1e-09,
+    "max_calibration_error": 0.25,
+    "max_redundancy_r": 0.9,
+    "min_jitter_captures": 5.0,
+    "min_participants": 8.0,
+    "min_redundancy_samples": 3.0,
+    "min_sensitivity": 1.0,
+    "min_specificity": 0.9,
+    "min_validity_rho": 0.5,
+    "noise_relative_floor": 0.01,
+    "noise_sd_multiple": 3.0,
+    "threshold_percentile": 0.05,
+    "threshold_releases": 3.0
+  }
+}

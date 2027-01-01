@@ -1,0 +1,30 @@
+{
+  "format": "design-metric-registry/1",
+  "metrics": [
+    {
+      "direction": "at-least",
+      "measure": "goal-frontier-radius",
+      "metric_id": "goal-frontier",
+      "status": "promoted",
+      "threshold": 0.6
+    },
+    {
+      "direction": "at-most",
+      "measure": "movement-clutter-ratio",
+      "metric_id": "movement-vs-clutter",
+      "status": "candidate",
+      "threshold": 0.3
+    },
+    {
+      "direction": "at-least",
+      "measure": "transition-continuity",
+      "metric_id": "transition-continuity",
+      "status": "candidate",
+      "threshold": 0.95
+    }
+  ],
+  "promotion": {
+    "min_agreement": 0.7,
+    "min_samples": 20
+  }
+}
