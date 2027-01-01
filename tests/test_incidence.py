@@ -589,3 +589,124 @@ def test_pack_verify_and_stream_forbid_circular_basis_relations_and_kinds():
     replaced = replace(permissive_pack, required_indexes=frozenset())
     with pytest.raises(DomainSdkError, match="circular or forbidden assertion target"):
         replaced.verify(row_alias, store.get_record)
+
+
+def test_option_b_home_only_relations_for_cross_namespace_basis_pins():
+    """SelectedWrites Option-B: cross-namespace basis pins omit foreign relations cleanly."""
+    store = Memory()
+    foreign = store.source("oulipoly-products", "portfolio-1", {"items": ["a", "b"]})
+    local = store.source("left", "local-claim", {"wording": "qualified"})
+
+    home_only_pack = inc.Pack(
+        "joint/v1/",
+        "slots/1",
+        "reader/1",
+        lambda row: row["content"].get("sets", []),
+        lambda row, resolve: True,
+        frozenset({"alpha"}),
+    )
+
+    f_pin0 = dict(
+        zip(inc.EDITION, inc.occurrence(foreign, FixtureWire), strict=True),
+        ordinal=0,
+        locator="/content/items/0",
+    )
+    f_pin1 = dict(
+        zip(inc.EDITION, inc.occurrence(foreign, FixtureWire), strict=True),
+        ordinal=1,
+        locator="/content/items/1",
+    )
+    l_pin = dict(
+        zip(inc.EDITION, inc.occurrence(local, FixtureWire), strict=True),
+        ordinal=0,
+        locator="/content/wording",
+    )
+    slots_all_foreign = [
+        dict(role="local_ctx", ordinal=0, polarity="+", selector={"local": "/content"}),
+        dict(role="foreign_a", ordinal=0, polarity="+", selector={"cite": 0}),
+        dict(role="foreign_b", ordinal=1, polarity="+", selector={"cite": 1}),
+    ]
+    owner_all_foreign = store.source(
+        "left",
+        "all-foreign",
+        dict(sets=[dict(context="/content", index_id="alpha", type="joint", slots=slots_all_foreign)]),
+        [f_pin0, f_pin1],
+        [],
+    )
+    inv, postings = inc.stream(
+        owner_all_foreign, store.get_record, {"alpha": {}}, FixtureWire, home_only_pack
+    )
+    assert len(inv) == 1 and len(postings) == 3
+    metas = [json.loads(edge.metadata) for *_p, edge, _d in postings]
+    # Foreign slots retain full basis pin with relation=None (zero foreign relations emitted).
+    assert metas[1][10] is None and metas[1][11]["namespace"] == "oulipoly-products"
+    assert metas[2][10] is None and metas[2][11]["namespace"] == "oulipoly-products"
+
+    # Full Projection.build() round-trip with all-foreign basis and relations=[].
+    view = projection(store, [owner_all_foreign], pack=home_only_pack)
+    fence = view.fence()
+    view.build(fence)
+    _mark, edges = view.read()
+    assert len(edges) == 3
+
+    # Mixed local + foreign pins with home-only relation paired strictly to the local pin.
+    local_rel = {"relation": "derived-from", "target": "left:local-claim", "role": "local_claim"}
+    slots_mixed = [
+        dict(role="foreign_a", ordinal=0, polarity="+", selector={"cite": 0}),
+        dict(role="local_claim", ordinal=0, polarity="+", selector={"cite": 1}),
+        dict(role="foreign_b", ordinal=1, polarity="+", selector={"cite": 2}),
+    ]
+    owner_mixed = store.source(
+        "left",
+        "mixed-pins",
+        dict(sets=[dict(context="/content", index_id="alpha", type="joint", slots=slots_mixed)]),
+        [f_pin0, l_pin, f_pin1],
+        [local_rel],
+    )
+    _inv2, postings2 = inc.stream(
+        owner_mixed, store.get_record, {"alpha": {}}, FixtureWire, home_only_pack
+    )
+    metas2 = [json.loads(edge.metadata) for *_p, edge, _d in postings2]
+    assert metas2[0][10] is None and metas2[0][11]["namespace"] == "oulipoly-products"
+    assert metas2[1][10] == local_rel and metas2[1][11]["namespace"] == "left"
+    assert metas2[2][10] is None and metas2[2][11]["namespace"] == "oulipoly-products"
+
+    # Fail-closed 1: dropping a local pin's relation still fails with "unpaired citation".
+    owner_missing_local = store.source(
+        "left",
+        "missing-local-rel",
+        dict(sets=[dict(context="/content", index_id="alpha", type="joint", slots=slots_mixed)]),
+        [f_pin0, l_pin, f_pin1],
+        [],
+    )
+    with pytest.raises(DomainSdkError, match="unpaired citation"):
+        inc.stream(owner_missing_local, store.get_record, {"alpha": {}}, FixtureWire, home_only_pack)
+
+    # Fail-closed 2: smuggling a foreign relation while omitting a local relation fails closed.
+    bad_rel = {"relation": "derived-from", "target": "oulipoly-products:portfolio-1"}
+    owner_bad_rel = store.source(
+        "left",
+        "bad-rel",
+        dict(sets=[dict(context="/content", index_id="alpha", type="joint", slots=slots_mixed)]),
+        [f_pin0, l_pin, f_pin1],
+        [bad_rel],
+    )
+    with pytest.raises(DomainSdkError, match="foreign relation in home-only pairing"):
+        inc.stream(owner_bad_rel, store.get_record, {"alpha": {}}, FixtureWire, home_only_pack)
+
+    # Fail-closed 3: anti-circularity guard still blocks forbidden foreign basis pins when relations=[].
+    bad_witness = store.source("oulipoly-products", "products-claim-health-v2", {"items": ["a", "b"]})
+    bad_pin = dict(
+        zip(inc.EDITION, inc.occurrence(bad_witness, FixtureWire), strict=True),
+        ordinal=0,
+        locator="/content/items/0",
+    )
+    owner_circular = store.source(
+        "left",
+        "circular-foreign",
+        dict(sets=[dict(context="/content", index_id="alpha", type="joint", slots=slots_all_foreign)]),
+        [bad_pin, f_pin1],
+        [],
+    )
+    with pytest.raises(DomainSdkError, match="circular or forbidden assertion target"):
+        inc.stream(owner_circular, store.get_record, {"alpha": {}}, FixtureWire, home_only_pack)

@@ -334,6 +334,37 @@ def _extras(row: Document, group: Document, slot: Document) -> Document:
     return {key: value for key, value in extras.items() if value}
 
 
+def _relation_namespace(rel: Any, default_namespace: str) -> str | None:
+    if not isinstance(rel, Mapping):
+        return None
+    target = rel.get("target")
+    if not isinstance(target, str) or not target.strip():
+        return default_namespace
+    if ":" in target:
+        return target.split(":", 1)[0].strip()
+    return default_namespace
+
+
+def _pair_relations(home_ns: str, pins: list[Any], relations: list[Any]) -> list[Any]:
+    """Pair basis pins with relations, allowing Option-B home-only relations for foreign pins."""
+    if len(relations) == len(pins):
+        return list(relations)
+    local_indices = [
+        j for j, pin in enumerate(pins) if isinstance(pin, Mapping) and pin.get("namespace") == home_ns
+    ]
+    has_foreign = len(local_indices) < len(pins)
+    require(has_foreign and len(relations) == len(local_indices), "unpaired citation")
+    for rel in relations:
+        require(
+            _relation_namespace(rel, home_ns) == home_ns,
+            "foreign relation in home-only pairing",
+        )
+    paired: list[Any] = [None] * len(pins)
+    for k, j in enumerate(local_indices):
+        paired[j] = relations[k]
+    return paired
+
+
 def stream(
     entry: Any, resolve: Resolve, indexes: Mapping[str, Document], publication: Any, pack: Pack
 ) -> tuple[list[list[Any]], list[Posting]]:
@@ -354,10 +385,8 @@ def stream(
 
     require(pack.verify(row, lookup) is not False, "pack verification failed")
     pins, relations = row["basis"], row["relations"]
-    require(
-        isinstance(pins, list) and isinstance(relations, list) and len(pins) == len(relations),
-        "unpaired citation",
-    )
+    require(isinstance(pins, list) and isinstance(relations, list), "unpaired citation")
+    paired_relations = _pair_relations(owner[0], pins, relations)
     vertices = []
     for pin in pins:
         coordinate = [pin[k] for k in EDITION]
@@ -397,7 +426,7 @@ def stream(
             else:
                 j = select["cite"]
                 require(type(j) is int and 0 <= j < len(pins), "invalid selector")
-                vertex, relation, pin = vertices[j], relations[j], pins[j]
+                vertex, relation, pin = vertices[j], paired_relations[j], pins[j]
             members.append((role, number, polarity, vertex, select, relation, pin))
         k, n = len({digest(v[3]) for v in members}), len(members)
         require(n >= k >= 3, "binary or padded incidence")
